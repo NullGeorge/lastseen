@@ -104,7 +104,11 @@ func statusText(lines []report, now time.Time) string {
 		if i > 0 {
 			text.WriteString("\n")
 		}
-		fmt.Fprintf(&text, "%s: %s (%s)", line.Name, ago(line.SinceSeen), clock(line.LastSeen, now))
+		label := line.Name
+		if line.Description != "" {
+			label = line.Name + " (" + line.Description + ")"
+		}
+		fmt.Fprintf(&text, "%s: %s (%s)", label, ago(line.SinceSeen), clock(line.LastSeen, now))
 		// Past the grace period this is not a report but an outstanding
 		// alarm, and the reader must not have to compare numbers to see it.
 		if line.Silent {

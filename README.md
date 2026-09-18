@@ -78,9 +78,9 @@ Ask who is alive at any time:
 
 ```
 $ curl -s http://192.168.1.99:9000/status/K7fQ…
-atsos                    ok      last seen 41s ago (2026-08-21T09:00:00Z)
-nas                      ok      last seen 1m12s ago (2026-08-21T08:58:49Z)
-backup                   SILENT  last seen 2h4m ago (2026-08-21T06:56:12Z)
+atsos                                    ok      last seen 41s ago (2026-08-21T09:00:00Z)
+nas (Synology)                           ok      last seen 1m12s ago (2026-08-21T08:58:49Z)
+backup (Nightly backup)                  SILENT  last seen 2h4m ago (2026-08-21T06:56:12Z)
 ```
 
 Or ask in the chat, which is where you already are when the thought occurs.
@@ -118,11 +118,43 @@ an accident":
 | check-in every | grace | tolerates |
 |---|---|---|
 | 1m | 3m | two lost pings |
+| 2m | 6m | two lost pings |
 | 5m | 15m | two lost pings |
 | 1h | 3h | two lost hours |
 
 Set it too tight and a flaky network wakes you at night for nothing, which
 ends with the alert muted and the watchdog useless.
+
+### Per-client grace
+
+One number cannot serve clients that check in at different rates. A tunnel
+pinged every two minutes and a backup that runs hourly want 6m and 3h, and a
+single value would either wake you for a missed ping or hide a dead tunnel for
+an hour. So the grace is set per client, with the config-wide one as the
+default:
+
+```sh
+lastseen init -monitors tunnel,backup \
+  -clients tunnel=6m:DE2 exit,backup=3h:Nightly backup
+```
+
+The same thing through `add`, which does not disturb the secret:
+
+```sh
+lastseen add nas -grace 15m -description "Synology"
+```
+
+`-clients` takes `name=grace[:description]`. A name with no entry falls back
+to the process-wide `-grace`, so a config written before this existed keeps
+its meaning. The description is only ever printed: on the status page and in
+the chat reply, where `wg1-de2` says less than `wg1-de2 (DE2 exit)`.
+
+The startup log prints the graces actually in force, so a spread is not
+mistaken for a single number:
+
+```
+listening on :9000, alerting after tunnel=6m0s backup=3h0m0s of silence from: tunnel, backup
+```
 
 ## Names and the secret
 
@@ -153,7 +185,8 @@ install -m 0644 configs/lastseen.service /etc/systemd/system/
 printf 'BOT_TOKEN=...\nCHAT_ID=...\n' > /etc/lastseen.env
 chmod 600 /etc/lastseen.env
 
-lastseen init -monitors atsos,nas            # writes /etc/lastseen.conf, 0600
+lastseen init -monitors atsos,nas \           # writes /etc/lastseen.conf, 0600
+  -clients nas=15m:Synology
 systemctl daemon-reload && systemctl enable --now lastseen
 ```
 

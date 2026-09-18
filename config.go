@@ -48,6 +48,54 @@ type Config struct {
 	CheckInterval Duration `json:"check_interval"`
 	State         string   `json:"state"`
 	Monitors      []string `json:"monitors"`
+	// Clients describes each monitor: what it is, and how much silence from it
+	// is still an accident. The grace period cannot be one number for the whole
+	// process once the things watched check in at different rates: a backup that
+	// runs hourly and a tunnel pinged every two minutes tolerate different
+	// amounts of silence, and a single value would either wake you for a missed
+	// ping or hide a dead tunnel for an hour.
+	//
+	// A name without an entry falls back to the process-wide grace, so an
+	// existing config keeps its meaning.
+	Clients map[string]Client `json:"clients,omitempty"`
+}
+
+// Client is one watched thing as the config describes it. Description is only
+// ever printed: a name alone does not say what went quiet.
+type Client struct {
+	Description string   `json:"description,omitempty"`
+	Grace       Duration `json:"grace,omitempty"`
+}
+
+// graceFor is the silence tolerated from one monitor. A per-client value wins;
+// otherwise the process-wide one applies, which is what a config written before
+// clients existed meant.
+func (c *Config) graceFor(name string) time.Duration {
+	if client, ok := c.Clients[name]; ok && client.Grace > 0 {
+		return time.Duration(client.Grace)
+	}
+	return time.Duration(c.Grace)
+}
+
+// graces builds the per-name table the monitor works from.
+func (c *Config) graces() map[string]time.Duration {
+	out := make(map[string]time.Duration, len(c.Monitors))
+	for _, name := range c.Monitors {
+		out[name] = c.graceFor(name)
+	}
+	return out
+}
+
+// descriptions is the label table for the status page; a missing entry is an
+// empty label, not a missing monitor.
+func (c *Config) descriptions() map[string]string {
+	out := make(map[string]string, len(c.Clients))
+	for name, client := range c.Clients {
+		if client.Description != "" {
+			out[name] = client.Description
+		}
+	}
+	return out
 }
 
 func loadConfig(path string) (*Config, error) {
@@ -65,6 +113,17 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if _, err := parseMonitors(strings.Join(cfg.Monitors, ",")); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	// A client entry for a name nobody watches is a typo that would otherwise
+	// be discovered as a monitor that never appears.
+	declared := map[string]bool{}
+	for _, name := range cfg.Monitors {
+		declared[name] = true
+	}
+	for name := range cfg.Clients {
+		if !declared[name] {
+			return nil, fmt.Errorf("config %s: clients mentions %q, which is not a monitor", path, name)
+		}
 	}
 	return &cfg, nil
 }

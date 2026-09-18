@@ -11,11 +11,22 @@ import (
 
 func quiet() *log.Logger { return log.New(io.Discard, "", 0) }
 
+// uniform is the per-name grace table for tests that do not care about the
+// difference: every name gets the same value.
+func uniform(grace time.Duration, names ...string) map[string]time.Duration {
+	out := make(map[string]time.Duration, len(names))
+	for _, name := range names {
+		out[name] = grace
+	}
+	return out
+}
+
+
 var start = time.Date(2026, 8, 21, 9, 0, 0, 0, time.UTC)
 
 func newTestMonitor(t *testing.T, names ...string) *monitor {
 	t.Helper()
-	m, err := newMonitor(names, 15*time.Minute, filepath.Join(t.TempDir(), "state.json"), start, quiet())
+	m, err := newMonitor(names, uniform(15*time.Minute, names...), filepath.Join(t.TempDir(), "state.json"), start, quiet())
 	if err != nil {
 		t.Fatalf("newMonitor: %v", err)
 	}
@@ -122,7 +133,7 @@ func TestStateSurvivesRestart(t *testing.T) {
 	}
 	m.save()
 
-	restarted, err := newMonitor([]string{"atsos"}, 15*time.Minute, m.statePath, start.Add(21*time.Minute), quiet())
+	restarted, err := newMonitor([]string{"atsos"}, uniform(15*time.Minute, "atsos"), m.statePath, start.Add(21*time.Minute), quiet())
 	if err != nil {
 		t.Fatalf("newMonitor after restart: %v", err)
 	}
@@ -147,7 +158,7 @@ func TestNewNameJoinsAnExistingStateFile(t *testing.T) {
 	m.save()
 
 	later := start.Add(10 * time.Minute)
-	grown, err := newMonitor([]string{"atsos", "nas"}, 15*time.Minute, m.statePath, later, quiet())
+	grown, err := newMonitor([]string{"atsos", "nas"}, uniform(15*time.Minute, "atsos", "nas"), m.statePath, later, quiet())
 	if err != nil {
 		t.Fatalf("newMonitor: %v", err)
 	}
@@ -172,13 +183,13 @@ func TestLoadRejectsACorruptStateFile(t *testing.T) {
 
 	// Starting fresh from an unreadable file would re-alert about outages
 	// already reported, so it has to be refused loudly.
-	if _, err := newMonitor([]string{"atsos"}, time.Minute, path, start, quiet()); err == nil {
+	if _, err := newMonitor([]string{"atsos"}, uniform(time.Minute, "atsos"), path, start, quiet()); err == nil {
 		t.Fatal("newMonitor accepted a corrupt state file")
 	}
 }
 
 func TestNewMonitorRequiresAtLeastOneName(t *testing.T) {
-	if _, err := newMonitor(nil, time.Minute, filepath.Join(t.TempDir(), "s.json"), start, quiet()); err == nil {
+	if _, err := newMonitor(nil, uniform(time.Minute), filepath.Join(t.TempDir(), "s.json"), start, quiet()); err == nil {
 		t.Fatal("newMonitor accepted an empty list")
 	}
 }
@@ -188,11 +199,85 @@ func TestSaveRoundTrip(t *testing.T) {
 	m.ping("atsos", start.Add(3*time.Minute))
 	m.save()
 
-	reloaded, err := newMonitor([]string{"atsos"}, 15*time.Minute, m.statePath, start.Add(time.Hour), quiet())
+	reloaded, err := newMonitor([]string{"atsos"}, uniform(15*time.Minute, "atsos"), m.statePath, start.Add(time.Hour), quiet())
 	if err != nil {
 		t.Fatalf("newMonitor: %v", err)
 	}
 	if got := reloaded.report(start.Add(3 * time.Minute))[0]; !got.LastSeen.Equal(start.Add(3 * time.Minute)) {
 		t.Errorf("last seen = %s, want the persisted value", got.LastSeen)
+	}
+}
+
+// One process must serve clients that check in at different rates: a tunnel
+// pinged every two minutes and a backup that runs hourly cannot share a grace
+// period without one of them being wrong.
+func TestEachMonitorHasItsOwnGrace(t *testing.T) {
+	m, err := newMonitor([]string{"tunnel", "backup"},
+		map[string]time.Duration{"tunnel": 6 * time.Minute, "backup": 3 * time.Hour},
+		filepath.Join(t.TempDir(), "state.json"), start, quiet())
+	if err != nil {
+		t.Fatalf("newMonitor: %v", err)
+	}
+
+	// Ten minutes of silence is an outage for the tunnel and nothing at all
+	// for the backup.
+	due := m.check(start.Add(10 * time.Minute))
+	if len(due) != 1 || due[0].Name != "tunnel" {
+		t.Fatalf("alerts = %+v, want only tunnel", due)
+	}
+	if due[0].Grace != 6*time.Minute {
+		t.Errorf("alert reported grace %s, want the tunnel's own 6m", due[0].Grace)
+	}
+
+	// The backup is still inside its own window.
+	if later := m.check(start.Add(time.Hour)); len(later) != 0 {
+		t.Fatalf("alerts = %+v, want none: the backup tolerates three hours", later)
+	}
+	if later := m.check(start.Add(3*time.Hour + time.Minute)); len(later) != 1 || later[0].Name != "backup" {
+		t.Fatalf("alerts = %+v, want the backup after its own grace", later)
+	}
+}
+
+// The status page must judge each line by that monitor's own grace, or a
+// healthy tunnel would be shown as silent next to a slow backup.
+func TestReportUsesPerMonitorGrace(t *testing.T) {
+	m, err := newMonitor([]string{"tunnel", "backup"},
+		map[string]time.Duration{"tunnel": 6 * time.Minute, "backup": 3 * time.Hour},
+		filepath.Join(t.TempDir(), "state.json"), start, quiet())
+	if err != nil {
+		t.Fatalf("newMonitor: %v", err)
+	}
+	m.describes = map[string]string{"tunnel": "DE2 exit"}
+
+	lines := m.report(start.Add(10 * time.Minute))
+	if len(lines) != 2 {
+		t.Fatalf("report has %d lines, want 2", len(lines))
+	}
+	byName := map[string]report{}
+	for _, line := range lines {
+		byName[line.Name] = line
+	}
+	if !byName["tunnel"].Silent {
+		t.Error("tunnel is 10m quiet against a 6m grace and was not marked silent")
+	}
+	if byName["backup"].Silent {
+		t.Error("backup is 10m quiet against a 3h grace and was marked silent")
+	}
+	if byName["tunnel"].Description != "DE2 exit" {
+		t.Errorf("description = %q, want it carried into the report", byName["tunnel"].Description)
+	}
+}
+
+// A name with no entry must inherit rather than alert instantly: a config that
+// predates per-client graces has to keep working.
+func TestMonitorWithoutEntryInheritsTheLongestGrace(t *testing.T) {
+	m, err := newMonitor([]string{"known", "unlisted"},
+		map[string]time.Duration{"known": 6 * time.Minute, "unlisted": 0},
+		filepath.Join(t.TempDir(), "state.json"), start, quiet())
+	if err != nil {
+		t.Fatalf("newMonitor: %v", err)
+	}
+	if due := m.check(start.Add(5 * time.Minute)); len(due) != 0 {
+		t.Fatalf("alerts = %+v, want none: an unlisted name inherits, it does not alert at once", due)
 	}
 }

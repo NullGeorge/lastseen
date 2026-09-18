@@ -54,8 +54,14 @@ func statusPage(watches *monitor, now time.Time) string {
 		if line.Silent {
 			state = "SILENT"
 		}
-		fmt.Fprintf(&page, "%-24s %-7s last seen %s ago (%s)\n",
-			line.Name, state, line.SinceSeen.Round(time.Second),
+		// The description is what makes a name readable at 3am: "wg1-de2"
+		// says less than "DE2 exit, VDSina".
+		label := line.Name
+		if line.Description != "" {
+			label = line.Name + " (" + line.Description + ")"
+		}
+		fmt.Fprintf(&page, "%-40s %-7s last seen %s ago (%s)\n",
+			label, state, line.SinceSeen.Round(time.Second),
 			line.LastSeen.Format(time.RFC3339))
 	}
 	return page.String()
@@ -71,7 +77,7 @@ func sweep(ctx context.Context, watches *monitor, notify notifier, now time.Time
 
 	for _, gone := range due {
 		text := fmt.Sprintf("%s is silent\nNo heartbeat for %s, tolerated %s",
-			gone.Name, gone.SilentFor.Round(time.Second), watches.grace)
+			gone.Name, gone.SilentFor.Round(time.Second), gone.Grace)
 		if err := notify(ctx, text); err != nil {
 			watches.log.Printf("send alert for %s: %v", gone.Name, err)
 		}

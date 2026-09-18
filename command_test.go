@@ -177,7 +177,7 @@ func (f *fakeCommandAPI) seen() ([]int64, []string) {
 
 func testMonitor(t *testing.T, names ...string) *monitor {
 	t.Helper()
-	watches, err := newMonitor(names, time.Minute,
+	watches, err := newMonitor(names, uniform(time.Minute, names...),
 		filepath.Join(t.TempDir(), "state.json"), time.Now().UTC(), log.New(io.Discard, "", 0))
 	if err != nil {
 		t.Fatalf("new monitor: %v", err)

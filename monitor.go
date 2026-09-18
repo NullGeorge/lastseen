@@ -23,16 +23,33 @@ type watch struct {
 // a socket or a bot token.
 type monitor struct {
 	mu        sync.Mutex
-	grace     time.Duration
+	graces    map[string]time.Duration
+	describes map[string]string
 	statePath string
 	watches   map[string]*watch
 	log       *log.Logger
 }
 
+// graceFor is the silence tolerated from one name. Falling back to the longest
+// declared grace keeps a name with no entry watched rather than instantly
+// alerted: a missing label must never be louder than a missing heartbeat.
+func (m *monitor) graceFor(name string) time.Duration {
+	if grace, ok := m.graces[name]; ok && grace > 0 {
+		return grace
+	}
+	var longest time.Duration
+	for _, grace := range m.graces {
+		if grace > longest {
+			longest = grace
+		}
+	}
+	return longest
+}
+
 // newMonitor arms every declared name at start. A name that has never checked
 // in still gets reported after one grace period: a client that died before its
 // first ping is exactly the case a watchdog must not miss.
-func newMonitor(names []string, grace time.Duration, statePath string, now time.Time, logger *log.Logger) (*monitor, error) {
+func newMonitor(names []string, graces map[string]time.Duration, statePath string, now time.Time, logger *log.Logger) (*monitor, error) {
 	if len(names) == 0 {
 		return nil, fmt.Errorf("no monitors declared")
 	}
@@ -41,7 +58,7 @@ func newMonitor(names []string, grace time.Duration, statePath string, now time.
 	}
 
 	m := &monitor{
-		grace:     grace,
+		graces:    graces,
 		statePath: statePath,
 		watches:   make(map[string]*watch, len(names)),
 		log:       logger,
@@ -97,6 +114,9 @@ func (m *monitor) ping(name string, now time.Time) (recovered bool, silentFor ti
 type overdue struct {
 	Name      string
 	SilentFor time.Duration
+	// Grace is what this monitor was allowed, so the alert can say what was
+	// exceeded rather than what some other monitor tolerates.
+	Grace time.Duration
 }
 
 // check reports the monitors that have just gone quiet. Each outage is
@@ -110,21 +130,22 @@ func (m *monitor) check(now time.Time) []overdue {
 	for _, name := range m.sortedLocked() {
 		state := m.watches[name]
 		silentFor := now.Sub(state.LastSeen)
-		if state.Alerted || silentFor <= m.grace {
+		if state.Alerted || silentFor <= m.graceFor(name) {
 			continue
 		}
 		state.Alerted = true
-		due = append(due, overdue{Name: name, SilentFor: silentFor})
+		due = append(due, overdue{Name: name, SilentFor: silentFor, Grace: m.graceFor(name)})
 	}
 	return due
 }
 
 // report is one line per monitor for the status page.
 type report struct {
-	Name      string
-	Silent    bool
-	LastSeen  time.Time
-	SinceSeen time.Duration
+	Name        string
+	Description string
+	Silent      bool
+	LastSeen    time.Time
+	SinceSeen   time.Duration
 }
 
 func (m *monitor) report(now time.Time) []report {
@@ -135,10 +156,11 @@ func (m *monitor) report(now time.Time) []report {
 	for _, name := range m.sortedLocked() {
 		state := m.watches[name]
 		lines = append(lines, report{
-			Name:      name,
-			Silent:    now.Sub(state.LastSeen) > m.grace,
-			LastSeen:  state.LastSeen,
-			SinceSeen: now.Sub(state.LastSeen),
+			Name:        name,
+			Description: m.describes[name],
+			Silent:      now.Sub(state.LastSeen) > m.graceFor(name),
+			LastSeen:    state.LastSeen,
+			SinceSeen:   now.Sub(state.LastSeen),
 		})
 	}
 	return lines

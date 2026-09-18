@@ -73,7 +73,7 @@ func TestPingRecordsTheCheckInAndPersistsIt(t *testing.T) {
 		t.Error("the check-in was not recorded")
 	}
 	// A watchdog that forgets across a restart is a watchdog that re-alerts.
-	reloaded, err := newMonitor([]string{"atsos"}, time.Minute, watches.statePath, start, quiet())
+	reloaded, err := newMonitor([]string{"atsos"}, uniform(time.Minute, "atsos"), watches.statePath, start, quiet())
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
