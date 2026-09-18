@@ -247,8 +247,6 @@ func TestReportUsesPerMonitorGrace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newMonitor: %v", err)
 	}
-	m.describes = map[string]string{"tunnel": "DE2 exit"}
-
 	lines := m.report(start.Add(10 * time.Minute))
 	if len(lines) != 2 {
 		t.Fatalf("report has %d lines, want 2", len(lines))
@@ -262,9 +260,6 @@ func TestReportUsesPerMonitorGrace(t *testing.T) {
 	}
 	if byName["backup"].Silent {
 		t.Error("backup is 10m quiet against a 3h grace and was marked silent")
-	}
-	if byName["tunnel"].Description != "DE2 exit" {
-		t.Errorf("description = %q, want it carried into the report", byName["tunnel"].Description)
 	}
 }
 

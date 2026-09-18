@@ -48,23 +48,20 @@ type Config struct {
 	CheckInterval Duration `json:"check_interval"`
 	State         string   `json:"state"`
 	Monitors      []string `json:"monitors"`
-	// Clients describes each monitor: what it is, and how much silence from it
-	// is still an accident. The grace period cannot be one number for the whole
-	// process once the things watched check in at different rates: a backup that
-	// runs hourly and a tunnel pinged every two minutes tolerate different
-	// amounts of silence, and a single value would either wake you for a missed
-	// ping or hide a dead tunnel for an hour.
+	// Clients gives a monitor its own grace period. One number cannot serve
+	// things that check in at rates an order of magnitude apart: a tunnel
+	// pinged every two minutes and a backup that runs hourly tolerate
+	// different amounts of silence, and a single value would either wake you
+	// for a missed ping or hide a dead tunnel for an hour.
 	//
 	// A name without an entry falls back to the process-wide grace, so an
 	// existing config keeps its meaning.
 	Clients map[string]Client `json:"clients,omitempty"`
 }
 
-// Client is one watched thing as the config describes it. Description is only
-// ever printed: a name alone does not say what went quiet.
+// Client is one watched thing as the config describes it.
 type Client struct {
-	Description string   `json:"description,omitempty"`
-	Grace       Duration `json:"grace,omitempty"`
+	Grace Duration `json:"grace,omitempty"`
 }
 
 // graceFor is the silence tolerated from one monitor. A per-client value wins;
@@ -86,17 +83,6 @@ func (c *Config) graces() map[string]time.Duration {
 	return out
 }
 
-// descriptions is the label table for the status page; a missing entry is an
-// empty label, not a missing monitor.
-func (c *Config) descriptions() map[string]string {
-	out := make(map[string]string, len(c.Clients))
-	for name, client := range c.Clients {
-		if client.Description != "" {
-			out[name] = client.Description
-		}
-	}
-	return out
-}
 
 func loadConfig(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)

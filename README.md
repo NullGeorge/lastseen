@@ -78,9 +78,9 @@ Ask who is alive at any time:
 
 ```
 $ curl -s http://192.168.1.99:9000/status/K7fQ…
-atsos                                    ok      last seen 41s ago (2026-08-21T09:00:00Z)
-nas (Synology)                           ok      last seen 1m12s ago (2026-08-21T08:58:49Z)
-backup (Nightly backup)                  SILENT  last seen 2h4m ago (2026-08-21T06:56:12Z)
+atsos                    ok      last seen 41s ago (2026-08-21T09:00:00Z)
+nas                      ok      last seen 1m12s ago (2026-08-21T08:58:49Z)
+backup                   SILENT  last seen 2h4m ago (2026-08-21T06:56:12Z)
 ```
 
 Or ask in the chat, which is where you already are when the thought occurs.
@@ -134,20 +134,18 @@ an hour. So the grace is set per client, with the config-wide one as the
 default:
 
 ```sh
-lastseen init -monitors tunnel,backup \
-  -clients tunnel=6m:DE2 exit,backup=3h:Nightly backup
+lastseen init -monitors tunnel,backup -clients tunnel=6m,backup=3h
 ```
 
 The same thing through `add`, which does not disturb the secret:
 
 ```sh
-lastseen add nas -grace 15m -description "Synology"
+lastseen add nas -grace 15m
 ```
 
-`-clients` takes `name=grace[:description]`. A name with no entry falls back
-to the process-wide `-grace`, so a config written before this existed keeps
-its meaning. The description is only ever printed: on the status page and in
-the chat reply, where `wg1-de2` says less than `wg1-de2 (DE2 exit)`.
+`-clients` takes `name=grace`. A name with no entry falls back to the
+process-wide `-grace`, so a config written before this existed keeps its
+meaning.
 
 The startup log prints the graces actually in force, so a spread is not
 mistaken for a single number:
@@ -185,8 +183,7 @@ install -m 0644 configs/lastseen.service /etc/systemd/system/
 printf 'BOT_TOKEN=...\nCHAT_ID=...\n' > /etc/lastseen.env
 chmod 600 /etc/lastseen.env
 
-lastseen init -monitors atsos,nas \           # writes /etc/lastseen.conf, 0600
-  -clients nas=15m:Synology
+lastseen init -monitors atsos,nas -clients nas=15m   # writes /etc/lastseen.conf, 0600
 systemctl daemon-reload && systemctl enable --now lastseen
 ```
 

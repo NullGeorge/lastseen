@@ -24,7 +24,6 @@ type watch struct {
 type monitor struct {
 	mu        sync.Mutex
 	graces    map[string]time.Duration
-	describes map[string]string
 	statePath string
 	watches   map[string]*watch
 	log       *log.Logger
@@ -141,11 +140,10 @@ func (m *monitor) check(now time.Time) []overdue {
 
 // report is one line per monitor for the status page.
 type report struct {
-	Name        string
-	Description string
-	Silent      bool
-	LastSeen    time.Time
-	SinceSeen   time.Duration
+	Name      string
+	Silent    bool
+	LastSeen  time.Time
+	SinceSeen time.Duration
 }
 
 func (m *monitor) report(now time.Time) []report {
@@ -156,11 +154,10 @@ func (m *monitor) report(now time.Time) []report {
 	for _, name := range m.sortedLocked() {
 		state := m.watches[name]
 		lines = append(lines, report{
-			Name:        name,
-			Description: m.describes[name],
-			Silent:      now.Sub(state.LastSeen) > m.graceFor(name),
-			LastSeen:    state.LastSeen,
-			SinceSeen:   now.Sub(state.LastSeen),
+			Name:      name,
+			Silent:    now.Sub(state.LastSeen) > m.graceFor(name),
+			LastSeen:  state.LastSeen,
+			SinceSeen: now.Sub(state.LastSeen),
 		})
 	}
 	return lines

@@ -69,10 +69,10 @@ func initConfig(args []string, out *os.File) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	configPath := fs.String("config", defaultConfigPath, "where to write the config")
 	monitors := fs.String("monitors", "", "comma separated names to watch")
-	// clients is name=grace[:description] pairs. The grace has to be settable
-	// per name, because things watched by one process check in at rates that
-	// differ by an order of magnitude.
-	clients := fs.String("clients", "", "comma separated name=grace[:description], e.g. nas=15m:Synology")
+	// clients is name=grace pairs. The grace has to be settable per name,
+	// because things watched by one process check in at rates that differ by
+	// an order of magnitude.
+	clients := fs.String("clients", "", "comma separated name=grace, e.g. tunnel=6m,backup=3h")
 	listen := fs.String("listen", ":9000", "address to listen on")
 	advertise := fs.String("advertise", "", "base url clients should use; detected when empty")
 	grace := fs.Duration("grace", 15*time.Minute, "silence tolerated before alerting")
@@ -147,12 +147,11 @@ func addMonitor(args []string, out *os.File) error {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	configPath := fs.String("config", defaultConfigPath, "config to update")
 	grace := fs.Duration("grace", 0, "silence tolerated from this one; the config-wide value otherwise")
-	description := fs.String("description", "", "what this client is, for the status page")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: lastseen add [-grace 6m] [-description text] <name>")
+		return fmt.Errorf("usage: lastseen add [-grace 6m] <name>")
 	}
 
 	cfg, err := loadConfig(*configPath)
@@ -167,11 +166,11 @@ func addMonitor(args []string, out *os.File) error {
 	}
 
 	cfg.Monitors = append(cfg.Monitors, name)
-	if *grace > 0 || *description != "" {
+	if *grace > 0 {
 		if cfg.Clients == nil {
 			cfg.Clients = map[string]Client{}
 		}
-		cfg.Clients[name] = Client{Description: *description, Grace: Duration(*grace)}
+		cfg.Clients[name] = Client{Grace: Duration(*grace)}
 	}
 	if err := cfg.save(*configPath); err != nil {
 		return err
@@ -199,8 +198,7 @@ func graceSummary(cfg *Config) string {
 	return strings.Join(parts, " ")
 }
 
-// parseClients reads "name=grace:description" pairs. The description is free
-// text and may itself contain '=', so only the first one separates the name.
+// parseClients reads "name=grace" pairs.
 func parseClients(raw string, declared []string) (map[string]Client, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
@@ -218,20 +216,19 @@ func parseClients(raw string, declared []string) (map[string]Client, error) {
 		}
 		name, spec, ok := strings.Cut(entry, "=")
 		if !ok {
-			return nil, fmt.Errorf("client %q is not name=grace[:description]", entry)
+			return nil, fmt.Errorf("client %q is not name=grace", entry)
 		}
 		if !known[name] {
 			return nil, fmt.Errorf("client %q is not in -monitors", name)
 		}
-		graceText, description, _ := strings.Cut(spec, ":")
-		grace, err := time.ParseDuration(strings.TrimSpace(graceText))
+		grace, err := time.ParseDuration(strings.TrimSpace(spec))
 		if err != nil {
-			return nil, fmt.Errorf("client %s: %q is not a duration: %w", name, graceText, err)
+			return nil, fmt.Errorf("client %s: %q is not a duration: %w", name, spec, err)
 		}
 		if grace <= 0 {
 			return nil, fmt.Errorf("client %s: grace must be positive", name)
 		}
-		out[name] = Client{Description: strings.TrimSpace(description), Grace: Duration(grace)}
+		out[name] = Client{Grace: Duration(grace)}
 	}
 	return out, nil
 }
@@ -283,7 +280,6 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	watches.describes = cfg.descriptions()
 	if err != nil {
 		return err
 	}

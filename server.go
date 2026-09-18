@@ -54,14 +54,8 @@ func statusPage(watches *monitor, now time.Time) string {
 		if line.Silent {
 			state = "SILENT"
 		}
-		// The description is what makes a name readable at 3am: "wg1-de2"
-		// says less than "DE2 exit, VDSina".
-		label := line.Name
-		if line.Description != "" {
-			label = line.Name + " (" + line.Description + ")"
-		}
-		fmt.Fprintf(&page, "%-40s %-7s last seen %s ago (%s)\n",
-			label, state, line.SinceSeen.Round(time.Second),
+		fmt.Fprintf(&page, "%-24s %-7s last seen %s ago (%s)\n",
+			line.Name, state, line.SinceSeen.Round(time.Second),
 			line.LastSeen.Format(time.RFC3339))
 	}
 	return page.String()
