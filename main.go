@@ -43,6 +43,12 @@ func main() {
 		err = showURLs(os.Args[2:], os.Stdout)
 	case "add":
 		err = addMonitor(os.Args[2:], os.Stdout)
+	case "rm":
+		err = removeMonitor(os.Args[2:], os.Stdout)
+	case "mute":
+		err = muteMonitor(os.Args[2:], os.Stdout)
+	case "unmute":
+		err = unmuteMonitor(os.Args[2:], os.Stdout)
 	case "version":
 		fmt.Println("lastseen " + version.String())
 	default:
@@ -55,11 +61,14 @@ func main() {
 }
 
 func usage() {
-	fmt.Println("usage: lastseen <run|init|urls|add|version>")
-	fmt.Println("  init  -monitors a,b [-advertise url] [-listen :9000]  generate a config and print the urls")
-	fmt.Println("  urls                                                  print them again")
-	fmt.Println("  add   <name>                                          watch one more thing")
-	fmt.Println("  run                                                   the daemon itself")
+	fmt.Println("usage: lastseen <run|init|urls|add|rm|mute|unmute|version>")
+	fmt.Println("  init   -monitors a,b [-clients t=6m] [-misses 2] [-beats 2]  generate a config and print the urls")
+	fmt.Println("  urls                                                         print them again")
+	fmt.Println("  add    [-grace 6m] [-misses 2] [-beats 2] <name>              watch one more thing")
+	fmt.Println("  rm     <name>                                                stop watching one thing")
+	fmt.Println("  mute   <name> [-for 24h]                                     send nothing about it for a while")
+	fmt.Println("  unmute <name>                                                start sending again")
+	fmt.Println("  run                                                          the daemon itself")
 	fmt.Println("all commands take -config, default " + defaultConfigPath)
 }
 
@@ -73,6 +82,8 @@ func initConfig(args []string, out *os.File) error {
 	// because things watched by one process check in at rates that differ by
 	// an order of magnitude.
 	clients := fs.String("clients", "", "comma separated name=grace, e.g. tunnel=6m,backup=3h")
+	misses := fs.Int("misses", 1, "silences tolerated before an alert; 2 waits out one bad beat")
+	beats := fs.Int("beats", 1, "check-ins that prove a monitor is back; 2 waits out one lucky ping")
 	listen := fs.String("listen", ":9000", "address to listen on")
 	advertise := fs.String("advertise", "", "base url clients should use; detected when empty")
 	grace := fs.Duration("grace", 15*time.Minute, "silence tolerated before alerting")
@@ -89,10 +100,14 @@ func initConfig(args []string, out *os.File) error {
 	if err != nil {
 		return err
 	}
+	if *misses < 1 || *beats < 1 {
+		return fmt.Errorf("-misses and -beats are counts, at least 1")
+	}
 	declared, err := parseClients(*clients, names)
 	if err != nil {
 		return err
 	}
+	declared = withTolerances(declared, names, *misses, *beats)
 
 	base := *advertise
 	private := false
@@ -147,11 +162,16 @@ func addMonitor(args []string, out *os.File) error {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	configPath := fs.String("config", defaultConfigPath, "config to update")
 	grace := fs.Duration("grace", 0, "silence tolerated from this one; the config-wide value otherwise")
+	misses := fs.Int("misses", 1, "silences tolerated before an alert")
+	beats := fs.Int("beats", 1, "check-ins that prove it is back")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: lastseen add [-grace 6m] <name>")
+		return fmt.Errorf("usage: lastseen add [-grace 6m] [-misses 2] [-beats 2] <name>")
+	}
+	if *misses < 1 || *beats < 1 {
+		return fmt.Errorf("-misses and -beats are counts, at least 1")
 	}
 
 	cfg, err := loadConfig(*configPath)
@@ -166,11 +186,21 @@ func addMonitor(args []string, out *os.File) error {
 	}
 
 	cfg.Monitors = append(cfg.Monitors, name)
-	if *grace > 0 {
+	if *grace > 0 || *misses > 1 || *beats > 1 {
 		if cfg.Clients == nil {
 			cfg.Clients = map[string]Client{}
 		}
-		cfg.Clients[name] = Client{Grace: Duration(*grace)}
+		client := cfg.Clients[name]
+		if *grace > 0 {
+			client.Grace = Duration(*grace)
+		}
+		if *misses > 1 {
+			client.MissesBeforeAlert = *misses
+		}
+		if *beats > 1 {
+			client.BeatsBeforeRecovery = *beats
+		}
+		cfg.Clients[name] = client
 	}
 	if err := cfg.save(*configPath); err != nil {
 		return err
@@ -276,10 +306,7 @@ func run(args []string) error {
 	}
 
 	logger := log.Default()
-	watches, err := newMonitor(cfg.Monitors, cfg.graces(), cfg.State, time.Now().UTC(), logger)
-	if err != nil {
-		return err
-	}
+	watches, err := newMonitor(cfg.Monitors, cfg.policies(), cfg.State, time.Now().UTC(), logger)
 	if err != nil {
 		return err
 	}
@@ -315,6 +342,154 @@ func run(args []string) error {
 		return err
 	}
 	return nil
+}
+
+// withTolerances gives every declared monitor the same hysteresis, creating
+// the per-client entry only when it has something to say. One is the plain
+// behaviour and leaves the config untouched, so the file never repeats a
+// default back at its reader.
+func withTolerances(clients map[string]Client, names []string, misses, beats int) map[string]Client {
+	if misses <= 1 && beats <= 1 {
+		return clients
+	}
+	if clients == nil {
+		clients = map[string]Client{}
+	}
+	for _, name := range names {
+		client := clients[name]
+		if misses > 1 {
+			client.MissesBeforeAlert = misses
+		}
+		if beats > 1 {
+			client.BeatsBeforeRecovery = beats
+		}
+		clients[name] = client
+	}
+	return clients
+}
+
+// removeMonitor stops watching a name. The machine is gone; leaving it
+// declared means an outage that nobody can fix, reported forever.
+func removeMonitor(args []string, out *os.File) error {
+	fs := flag.NewFlagSet("rm", flag.ContinueOnError)
+	configPath := fs.String("config", defaultConfigPath, "config to update")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: lastseen rm <name>")
+	}
+
+	cfg, err := loadConfig(*configPath)
+	if err != nil {
+		return err
+	}
+	name := fs.Arg(0)
+
+	kept := make([]string, 0, len(cfg.Monitors))
+	found := false
+	for _, existing := range cfg.Monitors {
+		if existing == name {
+			found = true
+			continue
+		}
+		kept = append(kept, existing)
+	}
+	if !found {
+		return fmt.Errorf("%q is not a monitor", name)
+	}
+	// A watchdog with nothing to watch is not one, and the daemon refuses to
+	// start without a name; refusing here says why at the command that did it.
+	if len(kept) == 0 {
+		return fmt.Errorf("%q is the last monitor: remove its line from %s by hand if you really mean to stop watching everything", name, *configPath)
+	}
+
+	cfg.Monitors = kept
+	delete(cfg.Clients, name)
+	if err := cfg.save(*configPath); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "removed %s, restart lastseen to stop watching it\n", name)
+	fmt.Fprintf(out, "its line in the state file stays and is ignored\n")
+	return nil
+}
+
+// muteMonitor stops the messages about one name for a while. It is the answer
+// to a reboot, a re-cabling, a maintenance window: the monitor keeps recording,
+// the chat stays quiet.
+func muteMonitor(args []string, out *os.File) error {
+	fs := flag.NewFlagSet("mute", flag.ContinueOnError)
+	configPath := fs.String("config", defaultConfigPath, "config to update")
+	quiet := fs.Duration("for", 24*time.Hour, "how long to stay quiet")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: lastseen mute <name> [-for 24h]")
+	}
+	if *quiet <= 0 {
+		return fmt.Errorf("-for must be positive; unmute removes the mute instead")
+	}
+
+	cfg, err := loadConfig(*configPath)
+	if err != nil {
+		return err
+	}
+	name := fs.Arg(0)
+	if !declaredMonitor(cfg, name) {
+		return fmt.Errorf("%q is not a monitor", name)
+	}
+
+	until := time.Now().UTC().Add(*quiet).Truncate(time.Second)
+	if cfg.Clients == nil {
+		cfg.Clients = map[string]Client{}
+	}
+	client := cfg.Clients[name]
+	client.MuteUntil = &until
+	cfg.Clients[name] = client
+	if err := cfg.save(*configPath); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "muted %s until %s, restart lastseen to apply\n", name, until.Format(time.RFC3339))
+	return nil
+}
+
+func unmuteMonitor(args []string, out *os.File) error {
+	fs := flag.NewFlagSet("unmute", flag.ContinueOnError)
+	configPath := fs.String("config", defaultConfigPath, "config to update")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: lastseen unmute <name>")
+	}
+
+	cfg, err := loadConfig(*configPath)
+	if err != nil {
+		return err
+	}
+	name := fs.Arg(0)
+	client, ok := cfg.Clients[name]
+	if !ok || client.MuteUntil == nil {
+		return fmt.Errorf("%q is not muted", name)
+	}
+
+	client.MuteUntil = nil
+	cfg.Clients[name] = client
+	if err := cfg.save(*configPath); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "unmuted %s, restart lastseen to apply\n", name)
+	return nil
+}
+
+func declaredMonitor(cfg *Config, name string) bool {
+	for _, existing := range cfg.Monitors {
+		if existing == name {
+			return true
+		}
+	}
+	return false
 }
 
 // parseMonitors rejects names that would not survive being a URL segment.

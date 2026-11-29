@@ -1,7 +1,9 @@
 #!/bin/bash
 # by - periodic liveness client for lastseen.
 #
-# Hits <advertise>/ping/<secret>/<name> on a timer and reports each result.
+# Hits <advertise>/ping/<secret>/<name> on a timer and reports each result,
+# carrying the previous beat's round trip along as ?rtt=ms so lastseen can put
+# a number to a slow path instead of only noticing it when the beats stop.
 # lastseen is a dead-man switch: any tick the server does not hear about
 # counts as silence, so the only acceptable outcome from the server is
 # "ok". A 404 means the name or the secret is wrong and pinging will save
@@ -37,7 +39,7 @@ set -euo pipefail
 have_jq=0
 command -v jq >/dev/null 2>&1 && have_jq=1
 
-print_help() { sed -n "2,31p" "$0"; }
+print_help() { sed -n "2,33p" "$0"; }
 die()        { printf "by: %s\n" "$*" >&2; exit 1; }
 
 # parse_duration accepts plain seconds ("30") or suffixed values
@@ -99,6 +101,21 @@ esac
 if [ -n "$name" ] && [ "$name" != "$url_name" ]; then
   die "name '$name' does not match the last path segment of the url"
 fi
+
+# The round trip of the previous tick rides along with the next one: only the
+# client can measure it, and a stale sample that arrives is worth more than a
+# live one that would cost the server a second request per beat.
+last_ms=""
+ping_url() {
+  if [ -n "$last_ms" ] && [ "$last_ms" -gt 0 ]; then
+    case "$url" in
+      *\?*) printf '%s&rtt=%s' "$url" "$last_ms" ;;
+      *)    printf '%s?rtt=%s' "$url" "$last_ms" ;;
+    esac
+    return 0
+  fi
+  printf '%s' "$url"
+}
 
 interval_s="$(parse_duration "$interval" || true)"
 [ -n "$interval_s" ] || die "interval '$interval' is not a duration (Ns, Nm, Nh)"
@@ -162,7 +179,7 @@ while :; do
   metrics=$(curl -sS --max-time "$timeout_s" \
               -o "$body_tmp" \
               -w '%{http_code}|%{time_total}' \
-              "$url")
+              "$(ping_url)")
   curl_rc=$?
   set -e
 
@@ -176,6 +193,7 @@ while :; do
   code="${metrics%%|*}"
   latency_s="${metrics#*|}"
   latency_ms=$(awk -v s="$latency_s" 'BEGIN{printf "%d", s * 1000 + 0.5}')
+  last_ms="$latency_ms"
   body="$(cat "$body_tmp")"
 
   case "$code" in

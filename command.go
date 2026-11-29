@@ -105,13 +105,34 @@ func statusText(lines []report, now time.Time) string {
 			text.WriteString("\n")
 		}
 		fmt.Fprintf(&text, "%s: %s (%s)", line.Name, ago(line.SinceSeen), clock(line.LastSeen, now))
-		// Past the grace period this is not a report but an outstanding
-		// alarm, and the reader must not have to compare numbers to see it.
-		if line.Silent {
-			text.WriteString(" — тишина")
+		// A state beyond "ok" is not a number to compare but a finding: the
+		// reader must not have to work out that silence means trouble.
+		if marker := stateMarker(line.State); marker != "" {
+			text.WriteString(marker)
+			if line.RTT > 0 {
+				fmt.Fprintf(&text, ", rtt %s", line.RTT.Round(time.Millisecond))
+			}
 		}
 	}
 	return text.String()
+}
+
+// stateMarker is what a line says when the state is not plain "ok".
+func stateMarker(state string) string {
+	switch state {
+	case "silent":
+		return " — тишина"
+	case "recovering":
+		return " — возвращается"
+	case "flapping":
+		return " — дёргается"
+	case "degraded":
+		return " — опаздывает"
+	case "muted":
+		return " — замьючен"
+	default:
+		return ""
+	}
 }
 
 // clock prints the moment itself, to the second. The date is added only when

@@ -11,11 +11,104 @@ import (
 	"time"
 )
 
-// watch is one thing being watched: when it last checked in, and whether its
-// silence has already been reported.
+// A monitor that dies and comes back every few minutes is not a series of
+// incidents, it is one broken thing. These two numbers decide when that is the
+// honest reading: flapLimit recoveries inside flapWindow.
+const (
+	flapWindow = 30 * time.Minute
+	flapLimit  = 3
+)
+
+// policy is how one monitor is judged.
+type policy struct {
+	// Grace is the silence that counts as one missed beat.
+	grace time.Duration
+	// Misses is how many of those are tolerated before anyone is told.
+	misses int
+	// Beats is how many check-ins prove the monitor is really back.
+	beats int
+	// MuteUntil suppresses every message about this monitor until then.
+	muteUntil time.Time
+}
+
+// limit is the silence that makes a monitor overdue: one grace per miss.
+func (p policy) limit() time.Duration {
+	misses := p.misses
+	if misses < 1 {
+		misses = 1
+	}
+	return p.grace * time.Duration(misses)
+}
+
+// proof is how many beats end an outage.
+func (p policy) proof() int {
+	if p.beats < 1 {
+		return 1
+	}
+	return p.beats
+}
+
+func (p policy) muted(now time.Time) bool {
+	return !p.muteUntil.IsZero() && now.Before(p.muteUntil)
+}
+
+// flap is one recovery: when it happened and how long the silence it ended
+// lasted, which is what makes an average worth printing.
+type flap struct {
+	At     time.Time `json:"at"`
+	Silent Duration  `json:"silent"`
+}
+
+// watch is one thing being watched: when it last checked in, whether its
+// silence has already been reported, and what its recent history says.
 type watch struct {
 	LastSeen time.Time `json:"last_seen"`
 	Alerted  bool      `json:"alerted"`
+	// Beats counts check-ins that arrived while an alert was outstanding, so
+	// that on a flaky link the second one is what ends the outage.
+	Beats int `json:"beats,omitempty"`
+	// RTT is what the client reported on its last beat. lastseen cannot
+	// measure it: the ping travels one way, and the server end of a request
+	// says nothing about the path that carried it.
+	RTT Duration `json:"rtt,omitempty"`
+	// Flaps are the recoveries inside the flap window.
+	Flaps []flap `json:"flaps,omitempty"`
+	// Flapping is set while the window holds enough of them; FlapNotified
+	// once the one message about it has gone out.
+	Flapping     bool `json:"flapping,omitempty"`
+	FlapNotified bool `json:"flap_notified,omitempty"`
+}
+
+// refreshFlap ages the window out and derives the flap flag from what is left:
+// enough recoveries inside half an hour is one broken link, fewer is a run of
+// unlucky ones.
+func (w *watch) refreshFlap(now time.Time) {
+	kept := make([]flap, 0, len(w.Flaps))
+	for _, f := range w.Flaps {
+		if now.Sub(f.At) <= flapWindow {
+			kept = append(kept, f)
+		}
+	}
+	w.Flaps = kept
+	if len(w.Flaps) >= flapLimit {
+		w.Flapping = true
+		return
+	}
+	w.Flapping = false
+	w.FlapNotified = false
+}
+
+// averageSilence is the mean outage in the window: the number that tells an
+// operator whether this is a twitch or a dying link.
+func averageSilence(flaps []flap) time.Duration {
+	if len(flaps) == 0 {
+		return 0
+	}
+	var total time.Duration
+	for _, f := range flaps {
+		total += time.Duration(f.Silent)
+	}
+	return total / time.Duration(len(flaps))
 }
 
 // monitor is the dead-man switch for every declared name. The decisions live
@@ -23,32 +116,32 @@ type watch struct {
 // a socket or a bot token.
 type monitor struct {
 	mu        sync.Mutex
-	graces    map[string]time.Duration
+	policies  map[string]policy
 	statePath string
 	watches   map[string]*watch
 	log       *log.Logger
 }
 
-// graceFor is the silence tolerated from one name. Falling back to the longest
-// declared grace keeps a name with no entry watched rather than instantly
-// alerted: a missing label must never be louder than a missing heartbeat.
-func (m *monitor) graceFor(name string) time.Duration {
-	if grace, ok := m.graces[name]; ok && grace > 0 {
-		return grace
+// policyFor is how one name is judged. A name with no entry falls back to the
+// longest declared grace and the plainest tolerances, so a missing label is
+// never louder than a missing heartbeat.
+func (m *monitor) policyFor(name string) policy {
+	if p, ok := m.policies[name]; ok && p.grace > 0 {
+		return p
 	}
-	var longest time.Duration
-	for _, grace := range m.graces {
-		if grace > longest {
-			longest = grace
+	var longest policy
+	for _, p := range m.policies {
+		if p.grace > longest.grace {
+			longest = p
 		}
 	}
-	return longest
+	return policy{grace: longest.grace, misses: 1, beats: 1}
 }
 
 // newMonitor arms every declared name at start. A name that has never checked
-// in still gets reported after one grace period: a client that died before its
-// first ping is exactly the case a watchdog must not miss.
-func newMonitor(names []string, graces map[string]time.Duration, statePath string, now time.Time, logger *log.Logger) (*monitor, error) {
+// in still gets reported after its limit: a client that died before its first
+// ping is exactly the case a watchdog must not miss.
+func newMonitor(names []string, policies map[string]policy, statePath string, now time.Time, logger *log.Logger) (*monitor, error) {
 	if len(names) == 0 {
 		return nil, fmt.Errorf("no monitors declared")
 	}
@@ -57,7 +150,7 @@ func newMonitor(names []string, graces map[string]time.Duration, statePath strin
 	}
 
 	m := &monitor{
-		graces:    graces,
+		policies:  policies,
 		statePath: statePath,
 		watches:   make(map[string]*watch, len(names)),
 		log:       logger,
@@ -82,40 +175,86 @@ func newMonitor(names []string, graces map[string]time.Duration, statePath strin
 func (m *monitor) names() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	ordered := make([]string, 0, len(m.watches))
-	for name := range m.watches {
-		ordered = append(ordered, name)
-	}
-	sort.Strings(ordered)
-	return ordered
+	return m.sortedLocked()
 }
 
-// ping records a check-in. It reports whether this ended an outstanding alert
-// and how long the silence lasted, so the caller can say so out loud.
-func (m *monitor) ping(name string, now time.Time) (recovered bool, silentFor time.Duration) {
+// recovery is what a beat that ends an outage means to the operator.
+type recovery struct {
+	SilentFor time.Duration
+	// Quiet means the outage ended but there is nothing to say: it happened
+	// inside a flap the operator has already been told about.
+	Quiet bool
+	// Flapping means this recovery is one of many, and the count is the story
+	// rather than the event.
+	Flapping bool
+	Cycles   int
+	Average  time.Duration
+}
+
+// ping records a check-in. It returns what to say about it, or nil when there
+// is nothing: a beat during an outage is not yet proof, and a beat while
+// quiet is not news.
+func (m *monitor) ping(name string, now time.Time, rtt time.Duration) *recovery {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	state, ok := m.watches[name]
 	if !ok {
-		return false, 0
+		return nil
 	}
-	if state.Alerted {
-		recovered, silentFor = true, now.Sub(state.LastSeen)
-		state.Alerted = false
-	}
+	pol := m.policyFor(name)
+	silentFor := now.Sub(state.LastSeen)
+
 	state.LastSeen = now
-	return recovered, silentFor
+	if rtt > 0 {
+		state.RTT = Duration(rtt)
+	}
+	if !state.Alerted {
+		state.Beats = 0
+		return nil
+	}
+
+	state.Beats++
+	if pol.muted(now) {
+		// The operator asked not to hear about this monitor. The outage still
+		// ends here, silently.
+		state.Alerted, state.Beats = false, 0
+		return nil
+	}
+	if state.Beats < pol.proof() {
+		return nil
+	}
+
+	state.Alerted, state.Beats = false, 0
+	state.Flaps = append(state.Flaps, flap{At: now, Silent: Duration(silentFor)})
+	state.refreshFlap(now)
+	if !state.Flapping {
+		return &recovery{SilentFor: silentFor}
+	}
+
+	rec := &recovery{
+		SilentFor: silentFor,
+		Flapping:  true,
+		Cycles:    len(state.Flaps),
+		Average:   averageSilence(state.Flaps),
+	}
+	// One message per flap, not one per cycle: that is the whole point.
+	rec.Quiet = state.FlapNotified
+	state.FlapNotified = true
+	return rec
 }
 
-// overdue is one monitor whose silence has just crossed the grace period.
+// overdue is one monitor whose silence has just crossed its limit.
 type overdue struct {
 	Name      string
 	SilentFor time.Duration
-	// Grace is what this monitor was allowed, so the alert can say what was
-	// exceeded rather than what some other monitor tolerates.
-	Grace time.Duration
+	// Grace and Misses are what this monitor was allowed, so the alert can say
+	// what was exceeded rather than what some other monitor tolerates.
+	Grace  time.Duration
+	Misses int
+	// RTT is the last round trip the client reported, zero when it reports
+	// none.
+	RTT time.Duration
 }
 
 // check reports the monitors that have just gone quiet. Each outage is
@@ -128,12 +267,30 @@ func (m *monitor) check(now time.Time) []overdue {
 	var due []overdue
 	for _, name := range m.sortedLocked() {
 		state := m.watches[name]
+		state.refreshFlap(now)
+		pol := m.policyFor(name)
+		if pol.muted(now) || state.Alerted {
+			continue
+		}
 		silentFor := now.Sub(state.LastSeen)
-		if state.Alerted || silentFor <= m.graceFor(name) {
+		if silentFor <= pol.limit() {
 			continue
 		}
 		state.Alerted = true
-		due = append(due, overdue{Name: name, SilentFor: silentFor, Grace: m.graceFor(name)})
+		state.Beats = 0
+		// Inside a flap the pairs of messages are the noise this mechanism
+		// exists to remove: the summary went out when the window filled.
+		if state.Flapping {
+			m.log.Printf("%s went silent again inside a flap window; no alert", name)
+			continue
+		}
+		due = append(due, overdue{
+			Name:      name,
+			SilentFor: silentFor,
+			Grace:     pol.grace,
+			Misses:    pol.misses,
+			RTT:       time.Duration(state.RTT),
+		})
 	}
 	return due
 }
@@ -141,9 +298,34 @@ func (m *monitor) check(now time.Time) []overdue {
 // report is one line per monitor for the status page.
 type report struct {
 	Name      string
+	State     string
 	Silent    bool
 	LastSeen  time.Time
 	SinceSeen time.Duration
+	RTT       time.Duration
+	Flaps     int
+}
+
+// stateFor names what the operator is looking at. The order is the point: an
+// outstanding alarm outranks a recent flap, and both outrank the "quiet for a
+// while" that is not yet news.
+func (m *monitor) stateFor(name string, state *watch, now time.Time) string {
+	pol := m.policyFor(name)
+	since := now.Sub(state.LastSeen)
+	switch {
+	case pol.muted(now):
+		return "muted"
+	case since > pol.limit():
+		return "silent"
+	case state.Alerted:
+		return "recovering"
+	case state.Flapping:
+		return "flapping"
+	case since > pol.grace:
+		return "degraded"
+	default:
+		return "ok"
+	}
 }
 
 func (m *monitor) report(now time.Time) []report {
@@ -153,11 +335,16 @@ func (m *monitor) report(now time.Time) []report {
 	lines := make([]report, 0, len(m.watches))
 	for _, name := range m.sortedLocked() {
 		state := m.watches[name]
+		state.refreshFlap(now)
+		current := m.stateFor(name, state, now)
 		lines = append(lines, report{
 			Name:      name,
-			Silent:    now.Sub(state.LastSeen) > m.graceFor(name),
+			State:     current,
+			Silent:    current == "silent",
 			LastSeen:  state.LastSeen,
 			SinceSeen: now.Sub(state.LastSeen),
+			RTT:       time.Duration(state.RTT),
+			Flaps:     len(state.Flaps),
 		})
 	}
 	return lines

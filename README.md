@@ -16,15 +16,18 @@ backup  ──GET /ping/<secret>/backup──┘
 
 ## What it does and does not do
 
-It reports **absence**, nothing else. The ping carries no payload: there is no
-way to attach "disk is 91% full" to it. If a name stops checking in for longer
-than the grace period, you hear about it.
+It reports **absence**, nothing else. The ping carries no payload worth
+speaking of: there is no way to attach "disk is 91% full" to it. If a name
+stops checking in for longer than its grace, you hear about it.
 
 Each outage produces exactly **one** message. An alert that repeats every tick
 is one you learn to ignore, and then it is worth nothing on the day it counts.
+A thing that keeps dying and returning is reported as one flapping summary
+rather than a pair per cycle, for the same reason.
 
-Nothing is ever sent to the watched machines. The only inbound surface is one
-secret path per monitor, and every other request is a 404.
+Nothing is ever sent to the watched machines. The inbound surface is one
+secret path per monitor, one status page behind the same secret, and an open
+`/-/health` that only says the watchdog itself is up.
 
 ## Set it up
 
@@ -78,10 +81,25 @@ Ask who is alive at any time:
 
 ```
 $ curl -s http://192.168.1.99:9000/status/K7fQ…
-atsos                    ok      last seen 41s ago (2026-08-21T09:00:00Z)
-nas                      ok      last seen 1m12s ago (2026-08-21T08:58:49Z)
-backup                   SILENT  last seen 2h4m ago (2026-08-21T06:56:12Z)
+atsos                    ok         last seen 41s ago (2026-08-21T09:00:00Z) rtt 12ms
+nas                      degraded   last seen 1m12s ago (2026-08-21T08:58:49Z)
+backup                   silent     last seen 2h4m ago (2026-08-21T06:56:12Z)
 ```
+
+The state column is the whole answer:
+
+| state | means |
+|---|---|
+| `ok` | checked in inside its grace |
+| `degraded` | a grace passed with no check-in; the alert limit has not been reached |
+| `recovering` | an alert is outstanding and check-ins have started arriving, but not enough of them yet |
+| `silent` | past its limit: this is the alarm |
+| `flapping` | it came back too many times in half an hour to call them separate incidents |
+| `muted` | someone asked not to hear about it; it is still being recorded |
+
+`rtt` is the round trip the client reported on its last beat. lastseen cannot
+measure it — a ping travels one way — so it appears only for clients that pass
+`?rtt=<ms>`, which `scripts/by` does.
 
 Or ask in the chat, which is where you already are when the thought occurs.
 Start it with `-commands` and send `/status` to the bot:
@@ -112,8 +130,8 @@ you like; do not share a token.
 
 The watchdog does not count pings, it looks at the last one only. Missing
 beats in the middle are invisible; what matters is how long the silence has
-lasted. So the grace period is how you express "how many lost pings are still
-an accident":
+lasted. So the grace period is how long one lost ping stays an accident, and
+`misses_before_alert` is how many of those you wait out before anyone is woken:
 
 | check-in every | grace | tolerates |
 |---|---|---|
@@ -124,6 +142,24 @@ an accident":
 
 Set it too tight and a flaky network wakes you at night for nothing, which
 ends with the alert muted and the watchdog useless.
+
+That table is the plain setting: one grace, alert on it. On a link that drops
+for a few minutes and recovers, it produces a pair of messages per drop. The
+multiplier is the better knob, because the grace describes the beat and the
+multiplier describes your patience:
+
+```sh
+lastseen add tunnel -grace 2m -misses 3 -beats 2
+```
+
+`misses_before_alert: 3` alerts after three graces of silence — 6m for a 2m
+grace — and `/status` says `degraded` from the first one, so a path that is
+merely degraded is visible long before the message arrives.
+`beats_before_recovery: 2` waits for two check-ins before declaring it back,
+because one answered ping on a flapping link is a coincidence.
+
+Both live under `clients.<name>` and default to 1, which is what every config
+written before they existed meant.
 
 ### Per-client grace
 
@@ -153,6 +189,50 @@ mistaken for a single number:
 ```
 listening on :9000, alerting after tunnel=6m0s backup=3h0m0s of silence from: tunnel, backup
 ```
+
+## When it flaps, and when it is over
+
+A monitor that dies and comes back three times in half an hour is not three
+incidents. The third recovery is reported as one summary — how many outages,
+over what window, how long they averaged — and the pairs stop until the window
+clears:
+
+```
+tunnel is flapping
+4 outages in 30m0s, average 2m10s
+further pairs are suppressed until the window clears
+```
+
+Meanwhile `/status` says `flapping` rather than flickering between `ok` and
+`silent`, so the one fact that matters — this link is not well — survives the
+minute you look at it.
+
+Taking a machine out of service used to mean editing the config by hand:
+
+```sh
+lastseen mute tunnel -for 24h    # silence it, keep recording it
+lastseen unmute tunnel
+lastseen rm tunnel               # stop watching it entirely
+```
+
+Both edit the config and print that a restart applies them. `mute` writes an
+instant rather than a duration, so restarting does not lengthen the silence
+and a mute expires without anyone remembering to unmute. `rm` refuses to
+remove the last monitor, because a watchdog with nothing to watch is not one.
+
+## Endpoints
+
+| path | answers |
+|---|---|
+| `/ping/<secret>/<name>` | records a check-in; `?rtt=<ms>` records the client's round trip |
+| `/status/<secret>` | one line per monitor, as above |
+| `/status/<secret>?format=json` | the same as JSON, for a dashboard or a script |
+| `/-/health` | `{"ok":true}`, no secret |
+
+The last one is deliberately open: an outside watcher has to be able to tell
+lastseen dying from everything under it going quiet, and asking that must not
+require the key that lets you silence every alarm. It says nothing about the
+monitors.
 
 ## Names and the secret
 
@@ -207,8 +287,10 @@ version` reports it and so does the startup log.
 
 ## State
 
-Last-seen and the alerted flag are persisted, so restarting the watchdog
-neither forgets an outstanding alert nor sends a duplicate. A corrupt state
+Last-seen, the alerted flag, the beats counted towards a recovery and the
+recoveries inside the flap window are persisted, so restarting the watchdog
+neither forgets an outstanding alert nor sends a duplicate, and a restart
+mid-flap does not reset the count. A corrupt state
 file is refused at start-up rather than treated as a fresh install, because
 starting empty would re-announce outages you have already been told about.
 

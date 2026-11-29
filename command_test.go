@@ -128,8 +128,8 @@ func TestClockSeparatesCheckInsInTheSameMinute(t *testing.T) {
 func TestStatusTextRendersEveryMonitor(t *testing.T) {
 	now := time.Date(2026, 8, 23, 9, 40, 0, 0, time.UTC)
 	lines := []report{
-		{Name: "atsos", LastSeen: now.Add(-12 * time.Minute), SinceSeen: 12 * time.Minute},
-		{Name: "nas", LastSeen: now.Add(-26 * time.Hour), SinceSeen: 26 * time.Hour, Silent: true},
+		{Name: "atsos", State: "ok", LastSeen: now.Add(-12 * time.Minute), SinceSeen: 12 * time.Minute},
+		{Name: "nas", State: "silent", LastSeen: now.Add(-26 * time.Hour), SinceSeen: 26 * time.Hour, Silent: true},
 	}
 
 	want := "atsos: 12 минут назад (12:28:00)\nnas: 1 день назад (22.08 10:40:00) — тишина"

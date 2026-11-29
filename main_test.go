@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // capture runs a command with stdout redirected to a pipe and returns what it
@@ -393,5 +394,100 @@ func TestRunRefusesToStartMisconfigured(t *testing.T) {
 				t.Errorf("error = %v, want it to mention %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// Taking a machine out of service must be a command, not a hand edit of a file
+// whose format the operator then has to remember.
+func TestRemoveMonitorStopsWatching(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lastseen.conf")
+	if _, err := capture(t, func(out *os.File) error {
+		return initConfig([]string{"-config", path, "-monitors", "tunnel,backup", "-clients", "backup=3h"}, out)
+	}); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+
+	if _, err := capture(t, func(out *os.File) error {
+		return removeMonitor([]string{"-config", path, "backup"}, out)
+	}); err != nil {
+		t.Fatalf("rm: %v", err)
+	}
+
+	cfg, err := loadConfig(path)
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	if len(cfg.Monitors) != 1 || cfg.Monitors[0] != "tunnel" {
+		t.Errorf("monitors = %v, want only tunnel", cfg.Monitors)
+	}
+	if _, ok := cfg.Clients["backup"]; ok {
+		t.Error("the removed monitor kept its client entry")
+	}
+}
+
+// A watchdog with nothing to watch is not one, and the daemon refuses to start
+// without a name; saying so at the command beats a restart that will not come up.
+func TestRemoveRefusesTheLastMonitor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lastseen.conf")
+	if _, err := capture(t, func(out *os.File) error {
+		return initConfig([]string{"-config", path, "-monitors", "tunnel"}, out)
+	}); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+
+	_, err := capture(t, func(out *os.File) error {
+		return removeMonitor([]string{"-config", path, "tunnel"}, out)
+	})
+	if err == nil {
+		t.Fatal("rm removed the only monitor")
+	}
+	if !strings.Contains(err.Error(), "last monitor") {
+		t.Errorf("error = %v, want it to say why", err)
+	}
+}
+
+// Muting is what a maintenance window needs: the monitor keeps recording, the
+// chat stays quiet, and the mute expires without anyone remembering it.
+func TestMuteAndUnmute(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lastseen.conf")
+	if _, err := capture(t, func(out *os.File) error {
+		return initConfig([]string{"-config", path, "-monitors", "tunnel"}, out)
+	}); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+
+	printed, err := capture(t, func(out *os.File) error {
+		return muteMonitor([]string{"-config", path, "-for", "24h", "tunnel"}, out)
+	})
+	if err != nil {
+		t.Fatalf("mute: %v", err)
+	}
+	if !strings.Contains(printed, "muted tunnel") {
+		t.Errorf("mute printed %q", printed)
+	}
+
+	cfg, err := loadConfig(path)
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	until := cfg.Clients["tunnel"].MuteUntil
+	if until == nil {
+		t.Fatal("mute did not reach the config")
+	}
+	if left := time.Until(*until); left < 23*time.Hour || left > 25*time.Hour {
+		t.Errorf("mute lasts %s, want about 24h", left)
+	}
+
+	if _, err := capture(t, func(out *os.File) error {
+		return unmuteMonitor([]string{"-config", path, "tunnel"}, out)
+	}); err != nil {
+		t.Fatalf("unmute: %v", err)
+	}
+	cfg, err = loadConfig(path)
+	if err != nil {
+		t.Fatalf("loadConfig after unmute: %v", err)
+	}
+	if cfg.Clients["tunnel"].MuteUntil != nil {
+		t.Error("unmute left a mute behind")
 	}
 }

@@ -62,6 +62,20 @@ type Config struct {
 // Client is one watched thing as the config describes it.
 type Client struct {
 	Grace Duration `json:"grace,omitempty"`
+	// MissesBeforeAlert is how many graces of silence are tolerated. The
+	// first miss is a lost ping; a run of them is a degraded path, and a
+	// degraded path recovers on its own, so the alert waits for the run.
+	// Zero means one: alert on the first miss, as a config written before
+	// this key existed did.
+	MissesBeforeAlert int `json:"misses_before_alert,omitempty"`
+	// BeatsBeforeRecovery is how many check-ins prove it is really back. One
+	// beat on a flapping link is a coincidence, not a recovery, and a recovery
+	// announced on it is followed by the next silence eight minutes later.
+	BeatsBeforeRecovery int `json:"beats_before_recovery,omitempty"`
+	// MuteUntil silences every message about this monitor until then. An
+	// instant rather than a duration, so it survives a restart and expires
+	// without anyone having to remember to unmute.
+	MuteUntil *time.Time `json:"mute_until,omitempty"`
 }
 
 // graceFor is the silence tolerated from one monitor. A per-client value wins;
@@ -74,15 +88,32 @@ func (c *Config) graceFor(name string) time.Duration {
 	return time.Duration(c.Grace)
 }
 
-// graces builds the per-name table the monitor works from.
-func (c *Config) graces() map[string]time.Duration {
-	out := make(map[string]time.Duration, len(c.Monitors))
-	for _, name := range c.Monitors {
-		out[name] = c.graceFor(name)
+// policyFor is how one monitor is judged, with the plainest tolerances for
+// anything the config does not spell out.
+func (c *Config) policyFor(name string) policy {
+	out := policy{grace: c.graceFor(name), misses: 1, beats: 1}
+	if client, ok := c.Clients[name]; ok {
+		if client.MissesBeforeAlert > 1 {
+			out.misses = client.MissesBeforeAlert
+		}
+		if client.BeatsBeforeRecovery > 1 {
+			out.beats = client.BeatsBeforeRecovery
+		}
+		if client.MuteUntil != nil {
+			out.muteUntil = *client.MuteUntil
+		}
 	}
 	return out
 }
 
+// policies builds the per-name table the monitor works from.
+func (c *Config) policies() map[string]policy {
+	out := make(map[string]policy, len(c.Monitors))
+	for _, name := range c.Monitors {
+		out[name] = c.policyFor(name)
+	}
+	return out
+}
 
 func loadConfig(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
@@ -106,9 +137,12 @@ func loadConfig(path string) (*Config, error) {
 	for _, name := range cfg.Monitors {
 		declared[name] = true
 	}
-	for name := range cfg.Clients {
+	for name, client := range cfg.Clients {
 		if !declared[name] {
 			return nil, fmt.Errorf("config %s: clients mentions %q, which is not a monitor", path, name)
+		}
+		if client.MissesBeforeAlert < 0 || client.BeatsBeforeRecovery < 0 {
+			return nil, fmt.Errorf("config %s: client %q has a negative tolerance", path, name)
 		}
 	}
 	return &cfg, nil
