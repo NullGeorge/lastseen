@@ -72,10 +72,6 @@ type Client struct {
 	// beat on a flapping link is a coincidence, not a recovery, and a recovery
 	// announced on it is followed by the next silence eight minutes later.
 	BeatsBeforeRecovery int `json:"beats_before_recovery,omitempty"`
-	// MuteUntil silences every message about this monitor until then. An
-	// instant rather than a duration, so it survives a restart and expires
-	// without anyone having to remember to unmute.
-	MuteUntil *time.Time `json:"mute_until,omitempty"`
 }
 
 // graceFor is the silence tolerated from one monitor. A per-client value wins;
@@ -98,9 +94,6 @@ func (c *Config) policyFor(name string) policy {
 		}
 		if client.BeatsBeforeRecovery > 1 {
 			out.beats = client.BeatsBeforeRecovery
-		}
-		if client.MuteUntil != nil {
-			out.muteUntil = *client.MuteUntil
 		}
 	}
 	return out

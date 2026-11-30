@@ -402,13 +402,13 @@ func TestFlappingReplacesThePairs(t *testing.T) {
 // A muted monitor keeps recording, because the day it is unmuted the history
 // has to be there, but nothing about it is said.
 func TestMutedMonitorSaysNothing(t *testing.T) {
-	policies := map[string]policy{"tunnel": {
-		grace: time.Minute, misses: 1, beats: 1, muteUntil: start.Add(time.Hour),
-	}}
-	m, err := newMonitor([]string{"tunnel"}, policies,
+	m, err := newMonitor([]string{"tunnel"}, withPolicy(time.Minute, 1, 1, "tunnel"),
 		filepath.Join(t.TempDir(), "state.json"), start, quiet())
 	if err != nil {
 		t.Fatalf("newMonitor: %v", err)
+	}
+	if err := m.mute("tunnel", start.Add(time.Hour)); err != nil {
+		t.Fatalf("mute: %v", err)
 	}
 
 	if due := m.check(start.Add(30 * time.Minute)); len(due) != 0 {

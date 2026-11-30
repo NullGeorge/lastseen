@@ -23,6 +23,10 @@ func newMux(ctx context.Context, token string, watches *monitor, notify notifier
 
 	for _, name := range watches.names() {
 		mux.HandleFunc("/ping/"+token+"/"+name, pingHandler(ctx, name, watches, notify))
+		// The daemon owns its state, so every writer asks it instead of
+		// editing the file underneath the sweep loop.
+		mux.HandleFunc("/mute/"+token+"/"+name, muteHandler(name, watches, true))
+		mux.HandleFunc("/unmute/"+token+"/"+name, muteHandler(name, watches, false))
 	}
 	mux.HandleFunc("/status/"+token, func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now().UTC()
@@ -57,6 +61,44 @@ func pingHandler(ctx context.Context, name string, watches *monitor, notify noti
 		if err := notify(ctx, text); err != nil {
 			watches.log.Printf("send recovery for %s: %v", name, err)
 		}
+	}
+}
+
+// muteHandler is the only write besides a ping. It exists so the chat and the
+// command line reach the same state: a mute has to take effect now, not at the
+// next restart, and it must not race the loop that writes the file.
+func muteHandler(name string, watches *monitor, quiet bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		// A GET is what a browser or a link preview sends; muting must never
+		// happen by accident.
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "post only", http.StatusMethodNotAllowed)
+			return
+		}
+
+		if !quiet {
+			if err := watches.unmute(name); err != nil {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
+			watches.save()
+			fmt.Fprintf(w, "unmuted %s\n", name)
+			return
+		}
+
+		quietFor, err := time.ParseDuration(r.URL.Query().Get("for"))
+		if err != nil || quietFor <= 0 {
+			http.Error(w, "for must be a positive duration, for example 1h", http.StatusBadRequest)
+			return
+		}
+		until := time.Now().UTC().Add(quietFor).Truncate(time.Second)
+		if err := watches.mute(name, until); err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		watches.save()
+		fmt.Fprintf(w, "muted %s until %s\n", name, until.Format(time.RFC3339))
 	}
 }
 

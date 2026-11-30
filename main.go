@@ -14,6 +14,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -414,21 +415,22 @@ func removeMonitor(args []string, out *os.File) error {
 	return nil
 }
 
-// muteMonitor stops the messages about one name for a while. It is the answer
-// to a reboot, a re-cabling, a maintenance window: the monitor keeps recording,
-// the chat stays quiet.
+// muteMonitor asks the running daemon to stop talking about one name: the
+// answer to a reboot, a re-cabling, a maintenance window. The monitor keeps
+// recording, the chat stays quiet, and nobody restarts anything to say so.
 func muteMonitor(args []string, out *os.File) error {
 	fs := flag.NewFlagSet("mute", flag.ContinueOnError)
-	configPath := fs.String("config", defaultConfigPath, "config to update")
-	quiet := fs.Duration("for", 24*time.Hour, "how long to stay quiet")
+	configPath := fs.String("config", defaultConfigPath, "config whose daemon is asked")
+	quiet := fs.Duration("for", time.Hour, "how long to stay quiet")
+	where := fs.String("url", "", "daemon base url; the config's advertise otherwise")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: lastseen mute <name> [-for 24h]")
+		return fmt.Errorf("usage: lastseen mute <name> [-for 1h] [-url http://host:9000]")
 	}
 	if *quiet <= 0 {
-		return fmt.Errorf("-for must be positive; unmute removes the mute instead")
+		return fmt.Errorf("-for must be positive; unmute ends a mute instead")
 	}
 
 	cfg, err := loadConfig(*configPath)
@@ -440,47 +442,62 @@ func muteMonitor(args []string, out *os.File) error {
 		return fmt.Errorf("%q is not a monitor", name)
 	}
 
-	until := time.Now().UTC().Add(*quiet).Truncate(time.Second)
-	if cfg.Clients == nil {
-		cfg.Clients = map[string]Client{}
-	}
-	client := cfg.Clients[name]
-	client.MuteUntil = &until
-	cfg.Clients[name] = client
-	if err := cfg.save(*configPath); err != nil {
+	answer, err := callControl(*where, cfg, "mute", name, *quiet)
+	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "muted %s until %s, restart lastseen to apply\n", name, until.Format(time.RFC3339))
+	fmt.Fprintln(out, answer)
 	return nil
 }
 
 func unmuteMonitor(args []string, out *os.File) error {
 	fs := flag.NewFlagSet("unmute", flag.ContinueOnError)
-	configPath := fs.String("config", defaultConfigPath, "config to update")
+	configPath := fs.String("config", defaultConfigPath, "config whose daemon is asked")
+	where := fs.String("url", "", "daemon base url; the config's advertise otherwise")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: lastseen unmute <name>")
+		return fmt.Errorf("usage: lastseen unmute <name> [-url http://host:9000]")
 	}
 
 	cfg, err := loadConfig(*configPath)
 	if err != nil {
 		return err
 	}
-	name := fs.Arg(0)
-	client, ok := cfg.Clients[name]
-	if !ok || client.MuteUntil == nil {
-		return fmt.Errorf("%q is not muted", name)
-	}
-
-	client.MuteUntil = nil
-	cfg.Clients[name] = client
-	if err := cfg.save(*configPath); err != nil {
+	answer, err := callControl(*where, cfg, "unmute", fs.Arg(0), 0)
+	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "unmuted %s, restart lastseen to apply\n", name)
+	fmt.Fprintln(out, answer)
 	return nil
+}
+
+// callControl is one write sent to the daemon. A mute is the only thing a
+// second process may change, and it changes it where the state lives.
+func callControl(where string, cfg *Config, action, name string, quiet time.Duration) (string, error) {
+	base := strings.TrimSuffix(strings.TrimSpace(where), "/")
+	if base == "" {
+		base = strings.TrimSuffix(cfg.Advertise, "/")
+	}
+	endpoint := base + "/" + action + "/" + cfg.Secret + "/" + name
+	if quiet > 0 {
+		endpoint += "?for=" + quiet.String()
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	response, err := client.Post(endpoint, "text/plain", nil)
+	if err != nil {
+		return "", fmt.Errorf("cannot reach the daemon at %s: %w", base, err)
+	}
+	defer response.Body.Close()
+
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 512))
+	text := strings.TrimSpace(string(body))
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s answered %d: %s", base, response.StatusCode, text)
+	}
+	return text, nil
 }
 
 func declaredMonitor(cfg *Config, name string) bool {

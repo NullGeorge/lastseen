@@ -112,9 +112,21 @@ nas: 1 день назад (22.08 10:40:51) — тишина
 Times are Moscow, whatever zone the watchdog runs in, and the date is shown
 only when the moment was not today. Seconds are shown because two things on
 the same schedule check in inside the same minute, and a reply that stopped at
-the minute made one moment out of two. The reply is read only: there is no
-command that changes anything, and only the chat that receives the alerts is
-answered at all. Anyone else gets no reply, so probing the bot teaches nothing.
+the minute made one moment out of two. Only the chat that receives the alerts
+is answered at all: anyone else gets no reply, so probing the bot teaches
+nothing.
+
+The one command that changes anything is a mute, which is what a reboot needs
+when you are holding a phone rather than a shell:
+
+```
+/mute nas 30m      → nas молчит до 13:10:00
+/unmute nas        → nas снова под наблюдением
+```
+
+`/mute` without a duration is an hour. It goes to the same state the command
+line writes, so the two cannot disagree, and it takes effect at once — no
+restart, which is the whole point of asking from the chat.
 
 The command channel is an outbound long poll, so it opens no port and nothing
 about the inbound surface changes.
@@ -215,10 +227,13 @@ lastseen unmute tunnel
 lastseen rm tunnel               # stop watching it entirely
 ```
 
-Both edit the config and print that a restart applies them. `mute` writes an
-instant rather than a duration, so restarting does not lengthen the silence
-and a mute expires without anyone remembering to unmute. `rm` refuses to
-remove the last monitor, because a watchdog with nothing to watch is not one.
+`mute` and `unmute` ask the running daemon over the same secret as a ping, so
+they take effect immediately and the state has one writer; `-url` points them
+at a daemon whose advertise address is not reachable from where you are. The
+mute is an instant, not a duration, so restarting does not lengthen it and it
+expires without anyone remembering to unmute. `rm` edits the config and needs a
+restart like `add`, and it refuses to remove the last monitor, because a
+watchdog with nothing to watch is not one.
 
 ## Endpoints
 

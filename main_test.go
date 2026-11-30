@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -447,47 +449,49 @@ func TestRemoveRefusesTheLastMonitor(t *testing.T) {
 }
 
 // Muting is what a maintenance window needs: the monitor keeps recording, the
-// chat stays quiet, and the mute expires without anyone remembering it.
-func TestMuteAndUnmute(t *testing.T) {
+// chat stays quiet, and the mute expires without anyone remembering it. The
+// command asks the running daemon rather than editing the config, because a
+// mute that applies at the next restart is useless during the reboot it covers.
+func TestMuteReachesTheRunningDaemon(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lastseen.conf")
 	if _, err := capture(t, func(out *os.File) error {
 		return initConfig([]string{"-config", path, "-monitors", "tunnel"}, out)
 	}); err != nil {
 		t.Fatalf("init: %v", err)
 	}
-
-	printed, err := capture(t, func(out *os.File) error {
-		return muteMonitor([]string{"-config", path, "-for", "24h", "tunnel"}, out)
-	})
-	if err != nil {
-		t.Fatalf("mute: %v", err)
-	}
-	if !strings.Contains(printed, "muted tunnel") {
-		t.Errorf("mute printed %q", printed)
-	}
-
 	cfg, err := loadConfig(path)
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}
-	until := cfg.Clients["tunnel"].MuteUntil
-	if until == nil {
-		t.Fatal("mute did not reach the config")
+
+	watches := newTestMonitor(t, "tunnel")
+	watches.ping("tunnel", time.Now().UTC(), 0)
+	server := httptest.NewServer(newMux(context.Background(), cfg.Secret, watches, (&collector{}).notify))
+	defer server.Close()
+
+	printed, err := capture(t, func(out *os.File) error {
+		return muteMonitor([]string{"-config", path, "-url", server.URL, "-for", "30m", "tunnel"}, out)
+	})
+	if err != nil {
+		t.Fatalf("mute: %v", err)
 	}
-	if left := time.Until(*until); left < 23*time.Hour || left > 25*time.Hour {
-		t.Errorf("mute lasts %s, want about 24h", left)
+	if !strings.Contains(printed, "muted tunnel until") {
+		t.Errorf("mute printed %q", printed)
+	}
+	if got := watches.report(time.Now().UTC())[0].State; got != "muted" {
+		t.Errorf("state = %q, want muted without a restart", got)
 	}
 
-	if _, err := capture(t, func(out *os.File) error {
-		return unmuteMonitor([]string{"-config", path, "tunnel"}, out)
-	}); err != nil {
+	printed, err = capture(t, func(out *os.File) error {
+		return unmuteMonitor([]string{"-config", path, "-url", server.URL, "tunnel"}, out)
+	})
+	if err != nil {
 		t.Fatalf("unmute: %v", err)
 	}
-	cfg, err = loadConfig(path)
-	if err != nil {
-		t.Fatalf("loadConfig after unmute: %v", err)
+	if !strings.Contains(printed, "unmuted tunnel") {
+		t.Errorf("unmute printed %q", printed)
 	}
-	if cfg.Clients["tunnel"].MuteUntil != nil {
-		t.Error("unmute left a mute behind")
+	if got := watches.report(time.Now().UTC())[0].State; got != "ok" {
+		t.Errorf("state = %q, want ok after unmute", got)
 	}
 }

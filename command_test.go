@@ -262,18 +262,58 @@ func TestAnswerRejectsWhatItDoesNotKnow(t *testing.T) {
 	watches := testMonitor(t, "atsos")
 	now := time.Now().UTC()
 
-	if reply := answer("", watches, now); reply != "" {
+	if reply, _ := answer("", watches, now); reply != "" {
 		t.Errorf("empty text produced %q, want silence", reply)
 	}
-	if reply := answer("/status@lastseen_bot", watches, now); !strings.HasPrefix(reply, "atsos: ") {
+	if reply, _ := answer("/status@lastseen_bot", watches, now); !strings.HasPrefix(reply, "atsos: ") {
 		t.Errorf("suffixed command = %q, want it handled", reply)
 	}
-	if reply := answer("/wat", watches, now); !strings.Contains(reply, "неизвестная команда") {
+	if reply, _ := answer("/wat", watches, now); !strings.Contains(reply, "неизвестная команда") {
 		t.Errorf("unknown command = %q", reply)
 	}
-	// Nothing here may change state: there is no write command on offer.
-	if reply := answer("/ping atsos", watches, now); !strings.Contains(reply, "неизвестная команда") {
-		t.Errorf("/ping = %q, want it refused", reply)
+	// A ping is a machine's business: the chat must not be able to fake one.
+	if reply, changed := answer("/ping atsos", watches, now); !strings.Contains(reply, "неизвестная команда") || changed {
+		t.Errorf("/ping = %q, changed=%t, want it refused", reply, changed)
+	}
+}
+
+// Muting from the chat is what a reboot actually needs: no shell on the
+// server, no restart, and the quiet ends by itself.
+func TestMuteCommandSilencesAndReports(t *testing.T) {
+	watches := testMonitor(t, "atsos")
+	now := time.Date(2026, 8, 23, 9, 40, 0, 0, time.UTC)
+
+	reply, changed := answer("/mute atsos 30m", watches, now)
+	if !changed {
+		t.Fatalf("mute reported no change: %q", reply)
+	}
+	if !strings.Contains(reply, "atsos молчит до 13:10:00") {
+		t.Errorf("reply = %q, want the deadline in Moscow time", reply)
+	}
+	if got := watches.report(now)[0].State; got != "muted" {
+		t.Errorf("state = %q, want muted", got)
+	}
+
+	if reply, changed := answer("/unmute atsos", watches, now); !changed || !strings.Contains(reply, "под наблюдением") {
+		t.Errorf("unmute = %q, changed=%t", reply, changed)
+	}
+	if got := watches.report(now)[0].State; got != "ok" {
+		t.Errorf("state = %q, want ok after unmute", got)
+	}
+}
+
+func TestMuteRejectsNonsenseWithoutChangingAnything(t *testing.T) {
+	watches := testMonitor(t, "atsos")
+	now := time.Now().UTC()
+
+	for _, text := range []string{"/mute", "/mute atsos soon", "/mute ghost 1h", "/unmute", "/unmute ghost"} {
+		reply, changed := answer(text, watches, now)
+		if reply == "" {
+			t.Errorf("%q produced silence, want an explanation", text)
+		}
+		if changed {
+			t.Errorf("%q changed the state", text)
+		}
 	}
 }
 

@@ -247,6 +247,87 @@ func TestHealthAnswersWithoutTheSecret(t *testing.T) {
 	}
 }
 
+// The mute endpoint is the only write on the surface besides a ping, and it is
+// a POST on purpose: the URL carries the secret, and a prefetched GET must not
+// be able to silence a monitor.
+func TestMuteEndpointTakesPostOnly(t *testing.T) {
+	watches := newTestMonitor(t, "atsos")
+	said := &collector{}
+	server := httptest.NewServer(newMux(context.Background(), "s3cret", watches, said.notify))
+	defer server.Close()
+
+	response, err := http.Get(server.URL + "/mute/s3cret/atsos?for=1h")
+	if err != nil {
+		t.Fatalf("get mute: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("GET mute answered %d, want 405", response.StatusCode)
+	}
+	if got := watches.report(time.Now().UTC())[0].State; got == "muted" {
+		t.Error("a GET muted the monitor")
+	}
+
+	bad, err := http.Post(server.URL+"/mute/s3cret/atsos?for=soon", "text/plain", nil)
+	if err != nil {
+		t.Fatalf("post bad duration: %v", err)
+	}
+	bad.Body.Close()
+	if bad.StatusCode != http.StatusBadRequest {
+		t.Errorf("a nonsense duration answered %d, want 400", bad.StatusCode)
+	}
+
+	good, err := http.Post(server.URL+"/mute/s3cret/atsos?for=1h", "text/plain", nil)
+	if err != nil {
+		t.Fatalf("post mute: %v", err)
+	}
+	good.Body.Close()
+	if good.StatusCode != http.StatusOK {
+		t.Errorf("mute answered %d, want 200", good.StatusCode)
+	}
+	if got := watches.report(time.Now().UTC())[0].State; got != "muted" {
+		t.Errorf("state = %q, want muted", got)
+	}
+
+	// An undeclared name is a 404 from the router, as everywhere else.
+	missing, err := http.Post(server.URL+"/mute/s3cret/ghost?for=1h", "text/plain", nil)
+	if err != nil {
+		t.Fatalf("post unknown name: %v", err)
+	}
+	missing.Body.Close()
+	if missing.StatusCode != http.StatusNotFound {
+		t.Errorf("an unknown name answered %d, want 404", missing.StatusCode)
+	}
+
+	up, err := http.Post(server.URL+"/unmute/s3cret/atsos", "text/plain", nil)
+	if err != nil {
+		t.Fatalf("post unmute: %v", err)
+	}
+	up.Body.Close()
+	if got := watches.report(time.Now().UTC())[0].State; got == "muted" {
+		t.Error("unmute left the monitor muted")
+	}
+}
+
+// A mute has to survive a restart: the state file is what the daemon reads
+// back, so a mute that lives only in memory is a mute nobody meant.
+func TestMuteSurvivesRestart(t *testing.T) {
+	watches := newTestMonitor(t, "atsos")
+	if err := watches.mute("atsos", time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("mute: %v", err)
+	}
+	watches.save()
+
+	reloaded, err := newMonitor([]string{"atsos"}, uniform(time.Minute, "atsos"),
+		watches.statePath, time.Now().UTC(), quiet())
+	if err != nil {
+		t.Fatalf("newMonitor: %v", err)
+	}
+	if got := reloaded.report(time.Now().UTC())[0].State; got != "muted" {
+		t.Errorf("state after restart = %q, want muted", got)
+	}
+}
+
 // The pair "back, then silent again in eight minutes" is what a flapping link
 // produces; replacing it with one summary is the point of the window.
 func TestFlappingSummaryReplacesThePair(t *testing.T) {

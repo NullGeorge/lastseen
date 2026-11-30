@@ -27,8 +27,6 @@ type policy struct {
 	misses int
 	// Beats is how many check-ins prove the monitor is really back.
 	beats int
-	// MuteUntil suppresses every message about this monitor until then.
-	muteUntil time.Time
 }
 
 // limit is the silence that makes a monitor overdue: one grace per miss.
@@ -46,10 +44,6 @@ func (p policy) proof() int {
 		return 1
 	}
 	return p.beats
-}
-
-func (p policy) muted(now time.Time) bool {
-	return !p.muteUntil.IsZero() && now.Before(p.muteUntil)
 }
 
 // flap is one recovery: when it happened and how long the silence it ended
@@ -77,6 +71,15 @@ type watch struct {
 	// once the one message about it has gone out.
 	Flapping     bool `json:"flapping,omitempty"`
 	FlapNotified bool `json:"flap_notified,omitempty"`
+	// MuteUntil suppresses every message about this monitor until then. It
+	// lives with the runtime state rather than the config so that muting is a
+	// command, and takes effect without a restart in the middle of a window.
+	MuteUntil *time.Time `json:"mute_until,omitempty"`
+}
+
+// muted reports whether the operator has asked for quiet.
+func (w *watch) muted(now time.Time) bool {
+	return w.MuteUntil != nil && now.Before(*w.MuteUntil)
 }
 
 // refreshFlap ages the window out and derives the flap flag from what is left:
@@ -215,7 +218,7 @@ func (m *monitor) ping(name string, now time.Time, rtt time.Duration) *recovery 
 	}
 
 	state.Beats++
-	if pol.muted(now) {
+	if state.muted(now) {
 		// The operator asked not to hear about this monitor. The outage still
 		// ends here, silently.
 		state.Alerted, state.Beats = false, 0
@@ -244,6 +247,34 @@ func (m *monitor) ping(name string, now time.Time, rtt time.Duration) *recovery 
 	return rec
 }
 
+// mute stops the messages about one monitor until then. It touches the runtime
+// state, not the config: muting is something done during an incident, not a
+// deployment, and it must take effect without restarting the watchdog.
+func (m *monitor) mute(name string, until time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state, ok := m.watches[name]
+	if !ok {
+		return fmt.Errorf("%q is not a monitor", name)
+	}
+	state.MuteUntil = &until
+	return nil
+}
+
+// unmute ends the quiet, whether or not it expired on its own.
+func (m *monitor) unmute(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	state, ok := m.watches[name]
+	if !ok {
+		return fmt.Errorf("%q is not a monitor", name)
+	}
+	state.MuteUntil = nil
+	return nil
+}
+
 // overdue is one monitor whose silence has just crossed its limit.
 type overdue struct {
 	Name      string
@@ -269,7 +300,7 @@ func (m *monitor) check(now time.Time) []overdue {
 		state := m.watches[name]
 		state.refreshFlap(now)
 		pol := m.policyFor(name)
-		if pol.muted(now) || state.Alerted {
+		if state.muted(now) || state.Alerted {
 			continue
 		}
 		silentFor := now.Sub(state.LastSeen)
@@ -313,7 +344,7 @@ func (m *monitor) stateFor(name string, state *watch, now time.Time) string {
 	pol := m.policyFor(name)
 	since := now.Sub(state.LastSeen)
 	switch {
-	case pol.muted(now):
+	case state.muted(now):
 		return "muted"
 	case since > pol.limit():
 		return "silent"

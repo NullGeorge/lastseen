@@ -32,9 +32,10 @@ var moscow = time.FixedZone("MSK", 3*60*60)
 // each thing last check in. Silence means everything is fine, which is exactly
 // why it is impossible to tell working from dead without asking.
 //
-// Only the alert chat is served, and only reads are on offer: there is no
-// command here that changes anything. An unknown chat gets no reply at all,
-// so probing the bot teaches nothing about who owns it.
+// Only the alert chat is served. Answers are mostly reads; the one write is
+// "be quiet about this for a while", which is what a reboot or a re-cabling
+// needs and what used to require editing a file on the server. An unknown chat
+// gets no reply at all, so probing the bot teaches nothing about who owns it.
 func commandLoop(ctx context.Context, api commandAPI, watches *monitor, chatID int64, logger *log.Logger) {
 	if logger == nil {
 		logger = log.Default()
@@ -61,7 +62,12 @@ func commandLoop(ctx context.Context, api commandAPI, watches *monitor, chatID i
 			if update.Message == nil || update.Message.Chat.ID != chatID {
 				continue
 			}
-			reply := answer(update.Message.Text, watches, time.Now().UTC())
+			reply, changed := answer(update.Message.Text, watches, time.Now().UTC())
+			if changed {
+				// The mute is the only thing a command can change, and it has
+				// to survive a restart the same way an alert does.
+				watches.save()
+			}
 			if reply == "" {
 				continue
 			}
@@ -72,13 +78,16 @@ func commandLoop(ctx context.Context, api commandAPI, watches *monitor, chatID i
 	}
 }
 
-const commandHelp = "/status — когда каждый последний раз отзывался"
+const commandHelp = "/status — когда каждый последний раз отзывался\n" +
+	"/mute <имя> [1h] — не писать про него\n" +
+	"/unmute <имя> — снова писать"
 
-// answer maps one message to a reply. An empty string means keep quiet.
-func answer(text string, watches *monitor, now time.Time) string {
+// answer maps one message to a reply and reports whether it changed anything.
+// An empty reply means keep quiet.
+func answer(text string, watches *monitor, now time.Time) (string, bool) {
 	fields := strings.Fields(text)
 	if len(fields) == 0 {
-		return ""
+		return "", false
 	}
 	command := strings.ToLower(fields[0])
 	// Telegram appends @botname when several bots share a group.
@@ -88,12 +97,50 @@ func answer(text string, watches *monitor, now time.Time) string {
 
 	switch command {
 	case "/status":
-		return statusText(watches.report(now), now)
+		return statusText(watches.report(now), now), false
+	case "/mute":
+		return muteReply(fields[1:], watches, now)
+	case "/unmute":
+		return unmuteReply(fields[1:], watches)
 	case "/help", "/start":
-		return commandHelp
+		return commandHelp, false
 	default:
-		return "неизвестная команда. " + commandHelp
+		return "неизвестная команда. " + commandHelp, false
 	}
+}
+
+// muteReply silences one monitor from the chat. The duration defaults to an
+// hour because the thought behind the command is "I am rebooting it, be quiet",
+// never "be quiet until someone remembers".
+func muteReply(args []string, watches *monitor, now time.Time) (string, bool) {
+	if len(args) == 0 {
+		return "кого? /mute <имя> [1h]", false
+	}
+	quiet := time.Hour
+	if len(args) > 1 {
+		parsed, err := time.ParseDuration(args[1])
+		if err != nil || parsed <= 0 {
+			return "не понял срок: " + args[1] + ", жду 30m или 2h", false
+		}
+		quiet = parsed
+	}
+
+	name := args[0]
+	until := now.Add(quiet).Truncate(time.Second)
+	if err := watches.mute(name, until); err != nil {
+		return err.Error(), false
+	}
+	return fmt.Sprintf("%s молчит до %s", name, clock(until, now)), true
+}
+
+func unmuteReply(args []string, watches *monitor) (string, bool) {
+	if len(args) == 0 {
+		return "кого? /unmute <имя>", false
+	}
+	if err := watches.unmute(args[0]); err != nil {
+		return err.Error(), false
+	}
+	return args[0] + " снова под наблюдением", true
 }
 
 // statusText renders one line per monitor: how long ago it was last heard from
