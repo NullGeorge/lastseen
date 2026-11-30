@@ -128,6 +128,13 @@ when you are holding a phone rather than a shell:
 line writes, so the two cannot disagree, and it takes effect at once — no
 restart, which is the whole point of asking from the chat.
 
+Answers follow the sender's language: Telegram reports the client's locale on
+every message, `en` and `en-US` get English, everything `ru`-ish gets Russian.
+A missing tag, or any other language, also gets Russian — this watchdog spoke
+Russian before it knew better, and flipping to English because a client omits
+the field would be worse than answering in the wrong language once. Only the
+replies are translated; alerts are still English.
+
 The command channel is an outbound long poll, so it opens no port and nothing
 about the inbound surface changes.
 

@@ -57,8 +57,17 @@ type Update struct {
 }
 
 type Message struct {
-	Chat Chat   `json:"chat"`
+	Chat Chat `json:"chat"`
+	// From is what a reply needs to know about the sender: the locale decides
+	// which words to answer in, and it is absent for some kinds of sender.
+	From *User  `json:"from,omitempty"`
 	Text string `json:"text"`
+}
+
+// User is the sender as far as a reply needs them.
+type User struct {
+	ID           int64  `json:"id"`
+	LanguageCode string `json:"language_code,omitempty"`
 }
 
 type Chat struct {

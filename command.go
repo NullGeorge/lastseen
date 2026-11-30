@@ -62,7 +62,16 @@ func commandLoop(ctx context.Context, api commandAPI, watches *monitor, chatID i
 			if update.Message == nil || update.Message.Chat.ID != chatID {
 				continue
 			}
-			reply, changed := answer(update.Message.Text, watches, time.Now().UTC())
+			code := ""
+			if update.Message.From != nil {
+				code = update.Message.From.LanguageCode
+			}
+			if fields := strings.Fields(update.Message.Text); len(fields) > 0 {
+				// The locale is the only thing that decides which words the
+				// reply needs, so a wrong-language answer stays explainable.
+				logger.Printf("commands: %s from %d (lang %q)", fields[0], chatID, code)
+			}
+			reply, changed := answer(update.Message.Text, watches, time.Now().UTC(), code)
 			if changed {
 				// The mute is the only thing a command can change, and it has
 				// to survive a restart the same way an alert does.
@@ -78,13 +87,11 @@ func commandLoop(ctx context.Context, api commandAPI, watches *monitor, chatID i
 	}
 }
 
-const commandHelp = "/status — когда каждый последний раз отзывался\n" +
-	"/mute <имя> [1h] — не писать про него\n" +
-	"/unmute <имя> — снова писать"
-
 // answer maps one message to a reply and reports whether it changed anything.
-// An empty reply means keep quiet.
-func answer(text string, watches *monitor, now time.Time) (string, bool) {
+// An empty reply means keep quiet. langCode is the sender's locale as Telegram
+// reports it, and it decides which words come back.
+func answer(text string, watches *monitor, now time.Time, langCode string) (string, bool) {
+	lang := languageFrom(langCode)
 	fields := strings.Fields(text)
 	if len(fields) == 0 {
 		return "", false
@@ -97,58 +104,56 @@ func answer(text string, watches *monitor, now time.Time) (string, bool) {
 
 	switch command {
 	case "/status":
-		return statusText(watches.report(now), now), false
+		return statusText(watches.report(now), now, lang), false
 	case "/mute":
-		return muteReply(fields[1:], watches, now)
+		return muteReply(fields[1:], watches, now, lang)
 	case "/unmute":
-		return unmuteReply(fields[1:], watches)
+		return unmuteReply(fields[1:], watches, lang)
 	case "/help", "/start":
-		return commandHelp, false
+		return lang.say(wordsHelp), false
 	default:
-		return "неизвестная команда. " + commandHelp, false
+		return lang.say(wordsUnknownCommand) + lang.say(wordsHelp), false
 	}
 }
 
 // muteReply silences one monitor from the chat. The duration defaults to an
 // hour because the thought behind the command is "I am rebooting it, be quiet",
 // never "be quiet until someone remembers".
-func muteReply(args []string, watches *monitor, now time.Time) (string, bool) {
+func muteReply(args []string, watches *monitor, now time.Time, lang language) (string, bool) {
 	if len(args) == 0 {
-		return "кого? /mute <имя> [1h]", false
+		return lang.say(wordsMuteWho), false
 	}
 	quiet := time.Hour
 	if len(args) > 1 {
 		parsed, err := time.ParseDuration(args[1])
 		if err != nil || parsed <= 0 {
-			return "не понял срок: " + args[1] + ", жду 30m или 2h", false
+			return lang.sayf(wordsBadDuration, args[1]), false
 		}
 		quiet = parsed
 	}
 
 	name := args[0]
 	if !declaredHere(watches, name) {
-		// The monitor knows this error in English, for whoever reads the code;
-		// the chat is read by a person at night, in Russian.
-		return "нет такого монитора: " + name, false
+		return lang.sayf(wordsNoMonitor, name), false
 	}
 	until := now.Add(quiet).Truncate(time.Second)
 	if err := watches.mute(name, until); err != nil {
 		return err.Error(), false
 	}
-	return fmt.Sprintf("%s молчит до %s", name, clock(until, now)), true
+	return lang.sayf(wordsQuietUntil, name, clock(until, now)), true
 }
 
-func unmuteReply(args []string, watches *monitor) (string, bool) {
+func unmuteReply(args []string, watches *monitor, lang language) (string, bool) {
 	if len(args) == 0 {
-		return "кого? /unmute <имя>", false
+		return lang.say(wordsUnmuteWho), false
 	}
 	if !declaredHere(watches, args[0]) {
-		return "нет такого монитора: " + args[0], false
+		return lang.sayf(wordsNoMonitor, args[0]), false
 	}
 	if err := watches.unmute(args[0]); err != nil {
 		return err.Error(), false
 	}
-	return args[0] + " снова под наблюдением", true
+	return lang.sayf(wordsWatchedAgain, args[0]), true
 }
 
 func declaredHere(watches *monitor, name string) bool {
@@ -161,17 +166,18 @@ func declaredHere(watches *monitor, name string) bool {
 }
 
 // statusText renders one line per monitor: how long ago it was last heard from
-// and at what time, both as they would be said aloud.
-func statusText(lines []report, now time.Time) string {
+// and at what time, both as they would be said aloud in the language the
+// caller reads.
+func statusText(lines []report, now time.Time, lang language) string {
 	var text strings.Builder
 	for i, line := range lines {
 		if i > 0 {
 			text.WriteString("\n")
 		}
-		fmt.Fprintf(&text, "%s: %s (%s)", line.Name, ago(line.SinceSeen), clock(line.LastSeen, now))
+		fmt.Fprintf(&text, "%s: %s (%s)", line.Name, agoIn(line.SinceSeen, lang), clock(line.LastSeen, now))
 		// A state beyond "ok" is not a number to compare but a finding: the
 		// reader must not have to work out that silence means trouble.
-		if marker := stateMarker(line.State); marker != "" {
+		if marker := stateMarker(line.State, lang); marker != "" {
 			text.WriteString(marker)
 			if line.RTT > 0 {
 				fmt.Fprintf(&text, ", rtt %s", line.RTT.Round(time.Millisecond))
@@ -179,24 +185,6 @@ func statusText(lines []report, now time.Time) string {
 		}
 	}
 	return text.String()
-}
-
-// stateMarker is what a line says when the state is not plain "ok".
-func stateMarker(state string) string {
-	switch state {
-	case "silent":
-		return " — тишина"
-	case "recovering":
-		return " — возвращается"
-	case "flapping":
-		return " — дёргается"
-	case "degraded":
-		return " — опаздывает"
-	case "muted":
-		return " — замьючен"
-	default:
-		return ""
-	}
 }
 
 // clock prints the moment itself, to the second. The date is added only when
@@ -212,28 +200,6 @@ func clock(at, now time.Time) string {
 		return local.Format("15:04:05")
 	}
 	return local.Format("02.01 15:04:05")
-}
-
-// ago renders a gap in the largest unit that still says something useful.
-// Minutes stop being informative after a day, and seconds after a minute.
-func ago(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	switch {
-	case d < time.Minute:
-		n := int(d.Seconds())
-		return fmt.Sprintf("%d %s назад", n, plural(n, "секунду", "секунды", "секунд"))
-	case d < time.Hour:
-		n := int(d.Minutes())
-		return fmt.Sprintf("%d %s назад", n, plural(n, "минуту", "минуты", "минут"))
-	case d < 24*time.Hour:
-		n := int(d.Hours())
-		return fmt.Sprintf("%d %s назад", n, plural(n, "час", "часа", "часов"))
-	default:
-		n := int(d.Hours() / 24)
-		return fmt.Sprintf("%d %s назад", n, plural(n, "день", "дня", "дней"))
-	}
 }
 
 // plural picks the Russian form for n: 1 минуту, 2 минуты, 5 минут. The teens

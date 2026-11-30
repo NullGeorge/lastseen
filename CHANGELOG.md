@@ -28,6 +28,9 @@ means less than the one after it.
   beat's latency, which is the only way lastseen can learn it.
 - `lastseen rm`, `lastseen mute`, `lastseen unmute`, and `/mute` / `/unmute`
   in the chat. A mute takes effect immediately and expires by itself.
+- Chat replies follow the sender's locale (`from.language_code`): English for
+  `en*`, Russian for `ru*` and for anything missing or unknown. Alerts are not
+  translated — they keep the words they always had.
 
 ### Changed
 

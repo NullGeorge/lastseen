@@ -164,7 +164,7 @@ func TestGetUpdatesAsksForWhatItNeedsAndDecodes(t *testing.T) {
 		}
 		gotForm = r.PostForm
 		w.Write([]byte(`{"ok":true,"result":[
-			{"update_id":11,"message":{"chat":{"id":-100123},"text":"/status"}},
+			{"update_id":11,"message":{"chat":{"id":-100123},"from":{"id":42,"language_code":"en-GB"},"text":"/status"}},
 			{"update_id":12,"edited_message":{"chat":{"id":-100123},"text":"ignored"}}
 		]}`))
 	}))
@@ -193,6 +193,9 @@ func TestGetUpdatesAsksForWhatItNeedsAndDecodes(t *testing.T) {
 	if updates[0].UpdateID != 11 || updates[0].Message == nil ||
 		updates[0].Message.Text != "/status" || updates[0].Message.Chat.ID != -100123 {
 		t.Errorf("first update = %+v", updates[0])
+	}
+	if updates[0].Message.From == nil || updates[0].Message.From.LanguageCode != "en-GB" {
+		t.Errorf("sender locale = %+v, want en-GB", updates[0].Message.From)
 	}
 	// An update carrying something other than a message decodes with a nil
 	// Message, which the caller has to survive rather than dereference.
