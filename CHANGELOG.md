@@ -45,6 +45,13 @@ means less than the one after it.
   image, and a mount that resolves elsewhere tests a tree that is not this one.
   `make docker-test` covers the same ground through the build context.
 
+### Fixed
+
+- `lastseen add nas -grace 15m` and `lastseen mute tunnel -for 24h` — the name
+  before the flags — used to fail with a usage message: Go's flag package stops
+  at the first non-flag, so everything after the name became arguments. The name
+  may now sit on either side of the flags, as it is typed in the README.
+
 ### Removed
 
 - The alpine runtime image and `make docker-build`. Nothing built, ran or

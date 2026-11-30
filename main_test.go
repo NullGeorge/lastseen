@@ -495,3 +495,49 @@ func TestMuteReachesTheRunningDaemon(t *testing.T) {
 		t.Errorf("state = %q, want ok after unmute", got)
 	}
 }
+
+// Go's flag package stops at the first non-flag, and "mute tunnel -for 1h" is
+// how the command gets typed at least once. The name may sit on either side.
+func TestNameMayComeBeforeOrAfterTheFlags(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lastseen.conf")
+	if _, err := capture(t, func(out *os.File) error {
+		return initConfig([]string{"-config", path, "-monitors", "tunnel"}, out)
+	}); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+
+	if _, err := capture(t, func(out *os.File) error {
+		return addMonitor([]string{"-config", path, "nas", "-grace", "10m"}, out)
+	}); err != nil {
+		t.Fatalf("add with the name first: %v", err)
+	}
+	cfg, err := loadConfig(path)
+	if err != nil {
+		t.Fatalf("loadConfig: %v", err)
+	}
+	if len(cfg.Monitors) != 2 || cfg.Monitors[1] != "nas" {
+		t.Fatalf("monitors = %v, want nas added", cfg.Monitors)
+	}
+	if got := time.Duration(cfg.Clients["nas"].Grace); got != 10*time.Minute {
+		t.Errorf("nas grace = %s, want 10m from a flag written after the name", got)
+	}
+
+	watches := newTestMonitor(t, "tunnel")
+	watches.ping("tunnel", time.Now().UTC(), 0)
+	daemon := httptest.NewServer(newMux(context.Background(), cfg.Secret, watches, (&collector{}).notify))
+	defer daemon.Close()
+
+	if _, err := capture(t, func(out *os.File) error {
+		return muteMonitor([]string{"-config", path, "tunnel", "-url", daemon.URL, "-for", "30m"}, out)
+	}); err != nil {
+		t.Fatalf("mute with the name in the middle: %v", err)
+	}
+	if _, err := capture(t, func(out *os.File) error {
+		return unmuteMonitor([]string{"tunnel", "-config", path, "-url", daemon.URL}, out)
+	}); err != nil {
+		t.Fatalf("unmute with flags last: %v", err)
+	}
+	if got := watches.report(time.Now().UTC())[0].State; got != "ok" {
+		t.Errorf("state = %q, want ok after unmute", got)
+	}
+}

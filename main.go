@@ -165,10 +165,14 @@ func addMonitor(args []string, out *os.File) error {
 	grace := fs.Duration("grace", 0, "silence tolerated from this one; the config-wide value otherwise")
 	misses := fs.Int("misses", 1, "silences tolerated before an alert")
 	beats := fs.Int("beats", 1, "check-ins that prove it is back")
-	if err := fs.Parse(args); err != nil {
+	name, flags, err := splitName(args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
+	if err := fs.Parse(flags); err != nil {
+		return err
+	}
+	if name == "" {
 		return fmt.Errorf("usage: lastseen add [-grace 6m] [-misses 2] [-beats 2] <name>")
 	}
 	if *misses < 1 || *beats < 1 {
@@ -179,7 +183,6 @@ func addMonitor(args []string, out *os.File) error {
 	if err != nil {
 		return err
 	}
-	name := fs.Arg(0)
 	// Reuse the same rules the daemon applies, so a name accepted here cannot
 	// turn out to be unroutable later.
 	if _, err := parseMonitors(strings.Join(append(cfg.Monitors, name), ",")); err != nil {
@@ -374,10 +377,14 @@ func withTolerances(clients map[string]Client, names []string, misses, beats int
 func removeMonitor(args []string, out *os.File) error {
 	fs := flag.NewFlagSet("rm", flag.ContinueOnError)
 	configPath := fs.String("config", defaultConfigPath, "config to update")
-	if err := fs.Parse(args); err != nil {
+	name, flags, err := splitName(args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
+	if err := fs.Parse(flags); err != nil {
+		return err
+	}
+	if name == "" {
 		return fmt.Errorf("usage: lastseen rm <name>")
 	}
 
@@ -385,8 +392,6 @@ func removeMonitor(args []string, out *os.File) error {
 	if err != nil {
 		return err
 	}
-	name := fs.Arg(0)
-
 	kept := make([]string, 0, len(cfg.Monitors))
 	found := false
 	for _, existing := range cfg.Monitors {
@@ -423,11 +428,15 @@ func muteMonitor(args []string, out *os.File) error {
 	configPath := fs.String("config", defaultConfigPath, "config whose daemon is asked")
 	quiet := fs.Duration("for", time.Hour, "how long to stay quiet")
 	where := fs.String("url", "", "daemon base url; the config's advertise otherwise")
-	if err := fs.Parse(args); err != nil {
+	name, flags, err := splitName(args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: lastseen mute <name> [-for 1h] [-url http://host:9000]")
+	if err := fs.Parse(flags); err != nil {
+		return err
+	}
+	if name == "" {
+		return fmt.Errorf("usage: lastseen mute [-for 1h] [-url http://host:9000] <name>")
 	}
 	if *quiet <= 0 {
 		return fmt.Errorf("-for must be positive; unmute ends a mute instead")
@@ -437,7 +446,6 @@ func muteMonitor(args []string, out *os.File) error {
 	if err != nil {
 		return err
 	}
-	name := fs.Arg(0)
 	if !declaredMonitor(cfg, name) {
 		return fmt.Errorf("%q is not a monitor", name)
 	}
@@ -454,18 +462,22 @@ func unmuteMonitor(args []string, out *os.File) error {
 	fs := flag.NewFlagSet("unmute", flag.ContinueOnError)
 	configPath := fs.String("config", defaultConfigPath, "config whose daemon is asked")
 	where := fs.String("url", "", "daemon base url; the config's advertise otherwise")
-	if err := fs.Parse(args); err != nil {
+	name, flags, err := splitName(args)
+	if err != nil {
 		return err
 	}
-	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: lastseen unmute <name> [-url http://host:9000]")
+	if err := fs.Parse(flags); err != nil {
+		return err
+	}
+	if name == "" {
+		return fmt.Errorf("usage: lastseen unmute [-url http://host:9000] <name>")
 	}
 
 	cfg, err := loadConfig(*configPath)
 	if err != nil {
 		return err
 	}
-	answer, err := callControl(*where, cfg, "unmute", fs.Arg(0), 0)
+	answer, err := callControl(*where, cfg, "unmute", name, 0)
 	if err != nil {
 		return err
 	}
@@ -498,6 +510,34 @@ func callControl(where string, cfg *Config, action, name string, quiet time.Dura
 		return "", fmt.Errorf("%s answered %d: %s", base, response.StatusCode, text)
 	}
 	return text, nil
+}
+
+// splitName pulls the one positional argument out of args wherever it sits.
+// Go's flag package stops at the first non-flag, and "mute tunnel -for 1h" is
+// how the command actually gets typed; every flag here takes a value, so a bare
+// word is always the name and never a flag's argument.
+func splitName(args []string) (string, []string, error) {
+	var name string
+	flags := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if strings.HasPrefix(arg, "-") {
+			flags = append(flags, arg)
+			if strings.Contains(arg, "=") {
+				continue
+			}
+			if i+1 < len(args) {
+				flags = append(flags, args[i+1])
+				i++
+			}
+			continue
+		}
+		if name != "" {
+			return "", nil, fmt.Errorf("unexpected %q: one name only", arg)
+		}
+		name = arg
+	}
+	return name, flags, nil
 }
 
 func declaredMonitor(cfg *Config, name string) bool {
