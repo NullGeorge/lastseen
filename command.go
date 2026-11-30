@@ -126,6 +126,11 @@ func muteReply(args []string, watches *monitor, now time.Time) (string, bool) {
 	}
 
 	name := args[0]
+	if !declaredHere(watches, name) {
+		// The monitor knows this error in English, for whoever reads the code;
+		// the chat is read by a person at night, in Russian.
+		return "нет такого монитора: " + name, false
+	}
 	until := now.Add(quiet).Truncate(time.Second)
 	if err := watches.mute(name, until); err != nil {
 		return err.Error(), false
@@ -137,10 +142,22 @@ func unmuteReply(args []string, watches *monitor) (string, bool) {
 	if len(args) == 0 {
 		return "кого? /unmute <имя>", false
 	}
+	if !declaredHere(watches, args[0]) {
+		return "нет такого монитора: " + args[0], false
+	}
 	if err := watches.unmute(args[0]); err != nil {
 		return err.Error(), false
 	}
 	return args[0] + " снова под наблюдением", true
+}
+
+func declaredHere(watches *monitor, name string) bool {
+	for _, existing := range watches.names() {
+		if existing == name {
+			return true
+		}
+	}
+	return false
 }
 
 // statusText renders one line per monitor: how long ago it was last heard from
