@@ -174,7 +174,7 @@ func statusText(lines []report, now time.Time, lang language) string {
 		if i > 0 {
 			text.WriteString("\n")
 		}
-		fmt.Fprintf(&text, "%s: %s (%s)", line.Name, agoIn(line.SinceSeen, lang), clock(line.LastSeen, now))
+		fmt.Fprintf(&text, "%s %s: %s (%s)", stateIcon(line.State), line.Name, agoIn(line.SinceSeen, lang), clock(line.LastSeen, now))
 		// A state beyond "ok" is not a number to compare but a finding: the
 		// reader must not have to work out that silence means trouble.
 		if marker := stateMarker(line.State, lang); marker != "" {

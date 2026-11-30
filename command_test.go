@@ -132,7 +132,7 @@ func TestStatusTextRendersEveryMonitor(t *testing.T) {
 		{Name: "nas", State: "silent", LastSeen: now.Add(-26 * time.Hour), SinceSeen: 26 * time.Hour, Silent: true},
 	}
 
-	want := "atsos: 12 минут назад (12:28:00)\nnas: 1 день назад (22.08 10:40:00) — тишина"
+	want := "✅ atsos: 12 минут назад (12:28:00)\n❌ nas: 1 день назад (22.08 10:40:00) — тишина"
 	if got := statusText(lines, now, russian); got != want {
 		t.Errorf("statusText =\n%q\nwant\n%q", got, want)
 	}
@@ -214,7 +214,7 @@ func TestCommandLoopAnswersOnlyTheOwner(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatalf("replies = %v, want exactly the owner's", sent)
 	}
-	if !strings.HasPrefix(sent[0], "atsos: ") {
+	if !strings.Contains(sent[0], "atsos: ") {
 		t.Errorf("reply = %q, want a status line for atsos", sent[0])
 	}
 	// 0, then past the stranger's update, then past the owner's.
@@ -265,7 +265,7 @@ func TestAnswerRejectsWhatItDoesNotKnow(t *testing.T) {
 	if reply, _ := answer("", watches, now, ""); reply != "" {
 		t.Errorf("empty text produced %q, want silence", reply)
 	}
-	if reply, _ := answer("/status@lastseen_bot", watches, now, ""); !strings.HasPrefix(reply, "atsos: ") {
+	if reply, _ := answer("/status@lastseen_bot", watches, now, ""); !strings.Contains(reply, "atsos: ") {
 		t.Errorf("suffixed command = %q, want it handled", reply)
 	}
 	if reply, _ := answer("/wat", watches, now, ""); !strings.Contains(reply, "неизвестная команда") {
@@ -384,7 +384,7 @@ func TestEnglishStatusAndMuteReadRight(t *testing.T) {
 		Name: "nas", State: "silent",
 		LastSeen: now.Add(-2 * time.Hour), SinceSeen: 2 * time.Hour, Silent: true,
 	}}
-	if got, want := statusText(lines, now, english), "nas: 2 hours ago (10:40:00) — silent"; got != want {
+	if got, want := statusText(lines, now, english), "❌ nas: 2 hours ago (10:40:00) — silent"; got != want {
 		t.Errorf("statusText = %q, want %q", got, want)
 	}
 

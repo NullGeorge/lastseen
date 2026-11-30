@@ -117,10 +117,10 @@ func reportedRTT(r *http.Request) time.Duration {
 // is reported as one broken thing instead of another pair of messages.
 func recoveryText(name string, rec *recovery) string {
 	if rec.Flapping {
-		return fmt.Sprintf("%s is flapping\n%d outages in %s, average %s\nfurther pairs are suppressed until the window clears",
+		return fmt.Sprintf("⚠️ %s is flapping\n%d outages in %s, average %s\nfurther pairs are suppressed until the window clears",
 			name, rec.Cycles, flapWindow, rec.Average.Round(time.Second))
 	}
-	return fmt.Sprintf("%s is back\nHeartbeat resumed after %s of silence",
+	return fmt.Sprintf("✅ %s is back\nHeartbeat resumed after %s of silence",
 		name, rec.SilentFor.Round(time.Second))
 }
 
@@ -183,7 +183,7 @@ func sweep(ctx context.Context, watches *monitor, notify notifier, now time.Time
 	watches.save()
 
 	for _, gone := range due {
-		text := fmt.Sprintf("%s is silent\nNo heartbeat for %s, tolerated %s",
+		text := fmt.Sprintf("❌ %s is silent\nNo heartbeat for %s, tolerated %s",
 			gone.Name, gone.SilentFor.Round(time.Second), tolerated(gone))
 		if gone.RTT > 0 {
 			text += fmt.Sprintf("\nLast reported round trip: %s", gone.RTT.Round(time.Millisecond))

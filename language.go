@@ -61,16 +61,38 @@ var (
 	wordsDegraded   = words{" — опаздывает", " — late"}
 	wordsMuted      = words{" — замьючен", " — muted"}
 
-	wordsMuteWho     = words{"кого? /mute <имя> [1h]", "which one? /mute <name> [1h]"}
-	wordsUnmuteWho   = words{"кого? /unmute <имя>", "which one? /unmute <name>"}
-	wordsBadDuration = words{"не понял срок: %s, жду 30m или 2h", "not a duration: %s, try 30m or 2h"}
-	wordsNoMonitor   = words{"нет такого монитора: %s", "no such monitor: %s"}
-	wordsQuietUntil  = words{"%s молчит до %s", "%s is quiet until %s"}
+	wordsMuteWho      = words{"кого? /mute <имя> [1h]", "which one? /mute <name> [1h]"}
+	wordsUnmuteWho    = words{"кого? /unmute <имя>", "which one? /unmute <name>"}
+	wordsBadDuration  = words{"не понял срок: %s, жду 30m или 2h", "not a duration: %s, try 30m or 2h"}
+	wordsNoMonitor    = words{"нет такого монитора: %s", "no such monitor: %s"}
+	wordsQuietUntil   = words{"%s молчит до %s", "%s is quiet until %s"}
 	wordsWatchedAgain = words{
 		"%s снова под наблюдением",
 		"%s is watched again",
 	}
 )
+
+// stateIcon is the first thing the eye lands on: a list of machines is read at
+// the left edge, and a tick or a cross says more there than any word after it.
+// The icons carry no language, so they are the same in both.
+func stateIcon(state string) string {
+	switch state {
+	case "ok":
+		return "✅"
+	case "degraded":
+		return "⏳"
+	case "recovering":
+		return "🔄"
+	case "flapping":
+		return "⚠️"
+	case "silent":
+		return "❌"
+	case "muted":
+		return "🔇"
+	default:
+		return "•"
+	}
+}
 
 // stateMarker is what a status line says when the state is not plain "ok".
 func stateMarker(state string, lang language) string {

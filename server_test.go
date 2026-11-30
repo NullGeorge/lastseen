@@ -107,7 +107,7 @@ func TestRecoveryIsAnnouncedOnceOnTheNextPing(t *testing.T) {
 	if len(said.sent) != 1 {
 		t.Fatalf("sent %v, want exactly one recovery message", said.sent)
 	}
-	if !strings.HasPrefix(said.sent[0], "atsos is back") {
+	if !strings.Contains(said.sent[0], "✅ atsos is back") {
 		t.Errorf("message = %q", said.sent[0])
 	}
 }
@@ -144,7 +144,7 @@ func TestSweepAnnouncesEachSilenceOnce(t *testing.T) {
 	if len(said.sent) != 1 {
 		t.Fatalf("sent %v, want one alert for nas only", said.sent)
 	}
-	if !strings.HasPrefix(said.sent[0], "nas is silent") || !strings.Contains(said.sent[0], "tolerated 15m0s") {
+	if !strings.Contains(said.sent[0], "❌ nas is silent") || !strings.Contains(said.sent[0], "tolerated 15m0s") {
 		t.Errorf("message = %q", said.sent[0])
 	}
 

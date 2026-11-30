@@ -215,7 +215,7 @@ func TestRunAnswersCommandsWhenAsked(t *testing.T) {
 	reply := sent[0]
 	mu.Unlock()
 	// A grace of an hour means it is not silent, so this is the plain form.
-	if !strings.HasPrefix(reply, "atsos: ") || strings.Contains(reply, "тишина") {
+	if !strings.Contains(reply, "atsos: ") || strings.Contains(reply, "тишина") {
 		t.Errorf("reply = %q, want a plain status line for atsos", reply)
 	}
 
